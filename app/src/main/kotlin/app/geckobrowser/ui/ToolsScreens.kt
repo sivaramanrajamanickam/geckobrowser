@@ -302,12 +302,18 @@ fun ResourcesScreen(c: AppController) {
             items(snap?.processes.orEmpty(), key = { it.pid }) { p ->
                 Row2(p.kind, "${p.name.substringAfterLast(':')} · pid ${p.pid}", null, trailing = {
                     Column(horizontalAlignment = Alignment.End) {
-                        Text(StoragePlanner.human(p.rssKb * 1024), style = MaterialTheme.typography.labelLarge)
+                        Text(StoragePlanner.human(p.rssKb * 1024) + " · measured", style = MaterialTheme.typography.labelLarge)
                         Text("CPU %.0f%%".format(p.cpuPercent), style = MaterialTheme.typography.labelSmall)
                     }
                 })
             }
-            item { SectionTitle("Tabs") }
+            item {
+                SectionTitle("Tabs")
+                if (prefs.batteryAware && g.tabs.batteryLow()) Text("Battery is low or Battery Saver is on: tabs sleep sooner.", style = MaterialTheme.typography.bodySmall,
+                    color = StateColors.suspended, modifier = Modifier.padding(horizontal = 20.dp))
+            }
+            val liveCount = tabs.count { it.entity.state == TabState.LIVE.name }.coerceAtLeast(1)
+            val contentKb = snap?.processes.orEmpty().filter { it.kind.contains("content", true) || it.kind.contains("page", true) || it.kind.contains("web", true) }.sumOf { it.rssKb }
             items(tabs.filter { it.entity.state != TabState.ARCHIVED.name }, key = { "t" + it.id }) { t ->
                 val e by t.record.collectAsState()
                 val boosted by t.boosted.collectAsState()
@@ -316,7 +322,10 @@ fun ResourcesScreen(c: AppController) {
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(e.title.ifBlank { e.domain.ifBlank { "New tab" } }, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(when (e.state) { TabState.LIVE.name -> "Live · uses memory"; TabState.SUSPENDED.name -> "Sleeping · ~0 MB"; else -> "Archived" } + (if (t.private) " · private" else ""),
+                        val est = if (contentKb > 0) " · ≈${StoragePlanner.human(contentKb * 1024 / liveCount)} (estimated)" else " · uses memory"
+                        val prio = app.geckobrowser.core.TabPriority.entries.getOrElse(e.priority) { app.geckobrowser.core.TabPriority.NORMAL }
+                        Text(when (e.state) { TabState.LIVE.name -> "Live$est"; TabState.SUSPENDED.name -> "Sleeping · ~0 MB"; else -> "Archived" } +
+                            (if (prio != app.geckobrowser.core.TabPriority.NORMAL) " · ${prio.name.lowercase().replaceFirstChar { it.uppercase() }} priority" else "") + (if (t.private) " · private" else ""),
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (e.state == TabState.LIVE.name) IconButton(onClick = { g.scope.launch { g.tabs.suspendTab(t) } }) { Icon(Icons.Rounded.Bedtime, "Sleep") }
@@ -325,7 +334,7 @@ fun ResourcesScreen(c: AppController) {
                 }
             }
             item {
-                Text("Gecko runs web pages in shared content processes, so memory is shown per process rather than per tab. Sleeping tabs free their share completely.",
+                Text("Process memory is measured by Android. Per-tab numbers are estimates (content process memory divided between live tabs), because Gecko shares processes between tabs. Android doesn't let any browser reserve memory or CPU for one tab; priority decides which tabs sleep first.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(20.dp))
             }
         }

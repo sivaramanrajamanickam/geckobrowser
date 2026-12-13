@@ -69,30 +69,48 @@ Standard WebExtension match patterns: `scheme://host/path`.
 | `GM_openInTab(url)` / `GM.openInTab` | Opens a new tab in the browser |
 | `GM_notification(text, title)` / `GM.notification` | Android notification |
 | `GM_setClipboard(text)` / `GM.setClipboard` | |
-| `GM_info` / `GM.info` | `{ script: { name, version, namespace, description }, scriptHandler: "Gecko Browser" }` |
-| `unsafeWindow` | Same as `window` (scripts run in the page) |
+| `GM_info` / `GM.info` | `{ script: { name, version, namespace, description, ... }, scriptHandler: "Gecko Browser", version, injectInto }` |
+| `GM_download(url, name)` / `GM.download({url, name})` | Hands the file to the browser's download manager (same Wi-Fi/mobile-data rules, notifications, resume) |
+| `GM_registerMenuCommand(caption, fn)` / `GM.registerMenuCommand` | Adds a command to **Menu > Scripts** for the current page; returns an id |
+| `GM_unregisterMenuCommand(id)` | |
+| `GM_getResourceText(name)` | Text of a `@resource` file (CSS, JSON, HTML, text, SVG) |
+| `GM_getResourceURL(name)` / `GM.getResourceUrl` | `data:` URL of a `@resource` file (images, fonts) |
+| `unsafeWindow` | The page's `window` (in the isolated world it is the page's real window via Firefox X-rays) |
 
-Anything else (`GM_download`, `GM_registerMenuCommand`, `GM_cookie`, `GM_getResourceText`, `@require`,
-`@resource`) is **not supported**. Don't use them; bundle code directly into the file instead of
-`@require`.
+Not provided, on purpose: **`GM_cookie`** (exposing the browser's cookies to scripts is too risky).
+
+Extra header keys:
+
+| Key | Meaning |
+|---|---|
+| `@require https://…/lib.js` | Library run before your code. Downloaded **once at install, only after the person agrees** (they see the list of URLs). Cached on the phone; never fetched again until the script is updated. `https://` only, 5 MB max. Add `#sha256=<64 hex>` to pin the exact file: a mismatch blocks installation. |
+| `@resource name https://…/file` | File for `GM_getResourceText/URL`. Same rules as `@require`. |
+| `@connect host` | Hosts `GM_xmlhttpRequest` may contact besides the page's own site. Use `self`, `localhost`, a domain (covers subdomains) or `*` (any; avoid). Requests elsewhere fail with `onerror` and the message `Blocked: this script has no // @connect host`. |
+| `@inject-into content` | Run in the isolated content-script world instead of the page world (immune to page CSP; page variables via `unsafeWindow`). |
+| `@noframes` | Run only in the top page, not inside iframes. |
 
 ### 1.4 How scripts run (important for correctness)
 
-* Scripts run **in the page's own JavaScript world**, wrapped in a function, so `window`, page variables
-  and page functions are visible. Wrap your code in an IIFE and use `'use strict'`.
-* `document-start` scripts are injected as early as possible but **asynchronously**: do not rely on
-  running before the page's first inline script. Use a `MutationObserver` if you need to catch
-  elements as they appear.
-* `document-end` runs at `DOMContentLoaded`; `document-idle` (default) runs after `load`.
+* Scripts are registered with the engine (`contentScripts.register`), so they are injected at
+  **document start in every matching frame** (top page and iframes, unless `@noframes`), on every
+  navigation, including pages opened in the background.
+* `@run-at document-start` runs before the page's own scripts. `document-end` runs at `DOMContentLoaded`;
+  `document-idle` (default) runs after `load`.
+* By default scripts run **in the page's own JavaScript world**, so `window`, page variables and page
+  functions are visible. If a site's Content-Security-Policy forbids that, the script automatically
+  runs in the isolated world instead (a warning appears in **Dev tools > Console**); page variables are
+  then reachable through `unsafeWindow`.
+* `GM_getValue` is synchronous and always up to date for the current page; values written on another
+  tab become visible on that tab's next page load.
 * Single-page apps (YouTube, Twitter/X, Gmail...) change content without page loads. Watch for changes:
 
   ```js
   new MutationObserver(() => apply()).observe(document.documentElement, { childList: true, subtree: true });
   ```
-* Pages with a very strict Content-Security-Policy may block injected scripts. The browser tries a
-  fallback; if both fail the console in Dev tools shows `injectBlocked`.
 * Errors are caught and printed to the page console as `[userscript <name>] ...` (visible in
   **Menu > Dev tools > Console**).
+* The person can turn any script off for one site (**Menu > Scripts**), turn all scripts off
+  (**Settings > Developer**), and choose whether scripts run in private tabs (off by default).
 * Keep scripts small and fast: they run on every matching page load on a low-memory phone.
 
 ### 1.5 Checklist for a good userscript
@@ -100,7 +118,8 @@ Anything else (`GM_download`, `GM_registerMenuCommand`, `GM_cookie`, `GM_getReso
 1. Header complete: `@name`, `@namespace`, `@version`, `@description`, precise `@match`.
 2. `@grant` lists exactly the APIs used (or `none`).
 3. Narrow `@match` as much as possible. `*://*/*` only for truly global tools.
-4. No external `@require`; no remote code loading (`eval` of fetched text).
+4. Prefer bundling code into the file. If you use `@require`/`@resource`, pin each with `#sha256=`.
+   Never load remote code at run time (`eval` of fetched text).
 5. Works when run twice (idempotent): check before adding elements (`if (document.getElementById(...)) return;`).
 6. Handles SPA navigation if the site is an app.
 7. Bump `@version` on every change, otherwise devices won't update.
@@ -242,8 +261,9 @@ Copy this section into the prompt of any coding agent that builds an add-on for 
 > 1. Prefer a **userscript** (`market/scripts/<id>.user.js`). Only make an extension if it needs a
 >    toolbar popup, background logic or request blocking that a userscript cannot do.
 > 2. Userscript: full header (`@name`, `@namespace`, `@version` semver, `@description`, `@author`,
->    narrow `@match`, `@run-at`, `@grant` listing only supported APIs from section 1.3). No `@require`,
->    no `@resource`, no unsupported GM APIs, no remote code. Wrap in an IIFE with `'use strict'`.
+>    narrow `@match`, `@run-at`, `@grant` listing only supported APIs from section 1.3, `@connect` for every
+>    host GM_xmlhttpRequest talks to). Avoid `@require`/`@resource`; if unavoidable, pin each with
+>    `#sha256=`. Never use GM_cookie or load remote code at run time. Wrap in an IIFE with `'use strict'`.
 >    Make it idempotent and handle single-page-app navigation with a MutationObserver when relevant.
 >    Assume a small, low-memory phone screen.
 > 3. Extension: `manifest.json` with `browser_specific_settings.gecko.id` and `gecko_android`, only
@@ -277,3 +297,10 @@ Copy this section into the prompt of any coding agent that builds an add-on for 
 * Extensions must be Mozilla-signed; the permission list is shown before installing.
 * Private tabs run extensions only if you allowed it per extension.
 * Userscript storage is per script; scripts cannot read your passwords or the vault.
+* `@require` / `@resource` files are listed and downloaded only after the person agrees; updates that
+  add new files ask again.
+* `GM_xmlhttpRequest` only reaches the page's own site and the `@connect` hosts.
+* Before an extension is installed the browser downloads it, reads its manifest and shows which
+  permissions work, work partly or don't work on Android. Chrome `.crx` packages are recognised and
+  explained, never "converted".
+* **Settings > Add-ons > Turn off all add-ons** is an emergency switch; one tap turns them back on.

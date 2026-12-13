@@ -160,7 +160,28 @@ fun SavedCopiesScreen(c: AppController) {
             (q.isBlank() || s.title.contains(q, true) || s.url.contains(q, true) || s.tags.contains(q, true) || s.url in textHits)
     }
     val total = all.sumOf { it.bytes }
-    Page("Saved copies", { c.nav.back() }, subtitle = "${all.size} saved · ${total / 1024 / 1024} MB · works offline") {
+    val ctx = LocalContext.current
+    val exportZip = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) g.scope.launch {
+            val ids = shown.map { it.id }
+            runCatching { withContext(Dispatchers.IO) { ctx.contentResolver.openOutputStream(uri)!!.use { g.snapshots.exportZip(it, ids) } } }
+                .onSuccess { n -> g.toast("Exported $n saved copies") }.onFailure { g.toast("Export failed: ${it.message}") }
+        }
+    }
+    val importZip = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) g.scope.launch {
+            runCatching { withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)!!.use { g.snapshots.importZip(it) } } }
+                .onSuccess { n -> g.toast("Imported $n saved copies") }.onFailure { g.toast(it.message ?: "Import failed") }
+        }
+    }
+    var menu by remember { mutableStateOf(false) }
+    Page("Saved copies", { c.nav.back() }, subtitle = "${all.size} saved · ${total / 1024 / 1024} MB · works offline", actions = {
+        IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "More") }
+        DropdownMenu(menu, { menu = false }) {
+            DropdownMenuItem({ Text(if (shown.size == all.size) "Export all (ZIP)" else "Export ${shown.size} shown (ZIP)") }, { menu = false; exportZip.launch("saved-copies.zip") })
+            DropdownMenuItem({ Text("Import ZIP") }, { menu = false; importZip.launch(arrayOf("application/zip", "*/*")) })
+        }
+    }) {
         SearchField(q, "Search titles, tags and page text") { q = it }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(favOnly, { favOnly = !favOnly }, label = { Text("Favourites") }, leadingIcon = { Icon(Icons.Rounded.Star, null, Modifier.size(16.dp)) })

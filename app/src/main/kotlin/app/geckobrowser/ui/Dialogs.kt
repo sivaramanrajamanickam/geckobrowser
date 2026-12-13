@@ -1,5 +1,7 @@
 package app.geckobrowser.ui
 
+import app.geckobrowser.core.ExtensionCompat.Level as CompatLevel
+
 import android.content.Intent
 import android.webkit.URLUtil
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -146,7 +148,6 @@ fun RequestHost(c: AppController) {
 
 @Composable
 private fun ExtensionCheckDialog(r: BrowserRequest.ExtensionCheck, done: () -> Unit) {
-    val L = app.geckobrowser.core.ExtensionCompat.Level
     AlertDialog(onDismissRequest = done,
         title = { Text(r.name) },
         text = {
@@ -155,8 +156,8 @@ private fun ExtensionCheckDialog(r: BrowserRequest.ExtensionCheck, done: () -> U
                 Spacer(Modifier.height(10.dp))
                 r.report.items.forEach { i ->
                     val (label, color) = when (i.level) {
-                        L.SUPPORTED -> "Works" to StateColors.live; L.PARTIAL -> "Partly" to StateColors.warning
-                        L.UNSUPPORTED -> "Doesn't work" to StateColors.danger; L.UNKNOWN -> "Unknown" to MaterialTheme.colorScheme.onSurfaceVariant
+                        CompatLevel.SUPPORTED -> "Works" to StateColors.live; CompatLevel.PARTIAL -> "Partly" to StateColors.warning
+                        CompatLevel.UNSUPPORTED -> "Doesn't work" to StateColors.danger; CompatLevel.UNKNOWN -> "Unknown" to MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     Row(Modifier.padding(vertical = 3.dp)) {
                         Text(label, color = color, style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(84.dp))
