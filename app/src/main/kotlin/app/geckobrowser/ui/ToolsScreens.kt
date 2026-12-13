@@ -416,6 +416,7 @@ fun ImportScreen(c: AppController) {
     var preview by remember { mutableStateOf<Bridge.Preview?>(null) }
     val chosen = remember { mutableStateListOf<Int>() }
     var asBookmarks by remember { mutableStateOf(false) }
+    var groupName by remember { mutableStateOf("") }
     var report by remember { mutableStateOf<Bridge.Report?>(null) }
     var busy by remember { mutableStateOf(false) }
     var paste by remember { mutableStateOf(false) }
@@ -463,6 +464,14 @@ fun ImportScreen(c: AppController) {
                 FilterChip(chosen.size == p.result.items.size, { if (chosen.size == p.result.items.size) chosen.clear() else { chosen.clear(); chosen.addAll(p.result.items.indices) } }, label = { Text("All") })
                 if (p.result.items.any { it.kind == ImportKind.TAB }) FilterChip(asBookmarks, { asBookmarks = !asBookmarks }, label = { Text("Tabs as bookmarks") })
             }
+            val hasTabs = p.result.items.any { it.kind == ImportKind.TAB }
+            if (hasTabs && !asBookmarks) {
+                val named = p.result.items.mapNotNull { it.group }.distinct()
+                OutlinedTextField(groupName, { groupName = it.take(60) }, singleLine = true,
+                    label = { Text(if (named.isEmpty()) "Put these tabs in a new group (optional)" else "Group for tabs without one (optional)") },
+                    supportingText = { Text(if (named.isNotEmpty()) "Groups found: " + named.joinToString(", ") else "Tip: paste one Chrome group at a time, or add a line like \"# Reading\" above each group's links.") },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
+            }
             LazyColumn(Modifier.weight(1f)) {
                 items(p.result.items.indices.toList()) { i ->
                     val it = p.result.items[i]
@@ -470,7 +479,7 @@ fun ImportScreen(c: AppController) {
                         Checkbox(i in chosen, { on -> if (on) chosen.add(i) else chosen.remove(i) })
                         Column(Modifier.weight(1f)) {
                             Text(it.title.ifBlank { it.url }, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text((if (it.folder.isNotEmpty()) it.folder.joinToString(" / ") + " · " else "") + it.kind.name.lowercase() + (if (i in p.duplicates) " · duplicate" else ""),
+                            Text((if (it.folder.isNotEmpty()) it.folder.joinToString(" / ") + " · " else "") + (it.group?.let { gName -> "$gName · " } ?: "") + it.kind.name.lowercase() + (if (i in p.duplicates) " · duplicate" else ""),
                                 style = MaterialTheme.typography.labelSmall, color = if (i in p.duplicates) StateColors.suspended else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                         }
                     }
@@ -481,7 +490,7 @@ fun ImportScreen(c: AppController) {
                 OutlinedButton(onClick = { preview = null }, modifier = Modifier.weight(1f)) { Text("Back") }
                 Button(enabled = chosen.isNotEmpty() && !busy, onClick = {
                     busy = true
-                    g.scope.launch { report = g.bridge.import(p, chosen.toSet(), asBookmarks); preview = null; busy = false; g.toast("Imported ${report?.imported}") }
+                    g.scope.launch { report = g.bridge.import(p, chosen.toSet(), asBookmarks, groupName); preview = null; groupName = ""; busy = false; g.toast("Imported ${report?.imported}") }
                 }, modifier = Modifier.weight(1f)) { Text("Import ${chosen.size}") }
             }
         }

@@ -245,6 +245,15 @@ class BridgeTest {
         assertEquals("Hello, world", c.items[0].title)
         assertEquals(2, BrowserBridge.parse("https://a.com, https://b.com. https://a.com").items.size)
     }
+    @Test fun pastedListWithGroups() {
+        val r = BrowserBridge.parse("1. https://www.google.com/search?q=a&amp;sca_esv=1\n\n# Reading\n2. https://a.com/x\nWork stuff:\nhttps://b.com, https://a.com/x")
+        assertEquals(ImportFormat.TEXT, r.format)
+        assertEquals(3, r.items.size)
+        assertEquals("https://www.google.com/search?q=a&sca_esv=1", r.items[0].url)
+        assertEquals(null, r.items[0].group)
+        assertEquals("Reading", r.items[1].group)
+        assertEquals("Work stuff", r.items[2].group)
+    }
     @Test fun duplicatesFlagged() {
         val items = listOf(ImportItem("https://a.com/?utm_source=x"), ImportItem("https://b.com"), ImportItem("https://b.com/"))
         assertEquals(setOf(0, 2), BrowserBridge.duplicates(items, listOf("https://www.a.com")))

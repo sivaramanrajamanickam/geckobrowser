@@ -255,8 +255,40 @@ object BrowserBridge {
     private fun csv(s: String) = if (s.any { it == ',' || it == '"' || it == '\n' }) "\"" + s.replace("\"", "\"\"") + "\"" else s
 
     // ---- Plain text ----
-    fun parseText(text: String): List<ImportItem> =
-        URL_RE.findAll(text).map { it.value.trimEnd('.', ',', ';') }.distinct().map { ImportItem(it, it, kind = ImportKind.TAB) }.toList()
+    /**
+     * Links pasted from a share sheet, a note or a numbered list. `&amp;` and other entities are decoded.
+     * A line with no link that starts with `#` (or ends with `:`) names a group for the links under it,
+     * so several Chrome/Brave tab groups can be pasted in one go:
+     *
+     *     # Reading
+     *     https://a.com
+     *     Work:
+     *     https://b.com
+     */
+    fun parseText(text: String): List<ImportItem> {
+        val out = ArrayList<ImportItem>()
+        val seen = HashSet<String>()
+        var group: String? = null
+        for (raw in text.lines()) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            val urls = URL_RE.findAll(line).toList()
+            if (urls.isEmpty()) {
+                val name = when {
+                    line.startsWith("#") -> line.trimStart('#').trim()
+                    line.endsWith(":") && line.length <= 61 -> line.dropLast(1).trim()
+                    else -> ""
+                }
+                if (name.isNotEmpty()) group = name.take(60)
+                continue
+            }
+            for (m in urls) {
+                val url = decodeEntities(m.value).trimEnd('.', ',', ';')
+                if (seen.add(url)) out += ImportItem(url, url, kind = ImportKind.TAB, group = group)
+            }
+        }
+        return out
+    }
 
     /** Mark which incoming items already exist (by duplicate key), for the wizard's conflict view. */
     fun duplicates(items: List<ImportItem>, existingUrls: Collection<String>): Set<Int> {

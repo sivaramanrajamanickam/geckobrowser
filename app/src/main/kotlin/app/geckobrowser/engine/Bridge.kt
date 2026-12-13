@@ -19,6 +19,7 @@ import app.geckobrowser.data.ImportJobEntity
 import app.geckobrowser.data.SettingsStore
 import app.geckobrowser.data.TabEntity
 import app.geckobrowser.data.TabGroupEntity
+import app.geckobrowser.ui.Accents
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
@@ -42,7 +43,10 @@ class Bridge(private val db: BrowserDb, private val settings: SettingsStore) {
     }
 
     /** Import the chosen items. Tabs come in as archived (no page loads); bookmarks keep folders. */
-    suspend fun import(preview: Preview, chosen: Set<Int>, tabsAsBookmarks: Boolean = false): Report = withContext(Dispatchers.IO) {
+    /**
+     * @param newGroup when not blank, tabs that carry no group of their own go into a new group with this name.
+     */
+    suspend fun import(preview: Preview, chosen: Set<Int>, tabsAsBookmarks: Boolean = false, newGroup: String? = null): Report = withContext(Dispatchers.IO) {
         var ok = 0; var failed = 0
         val errors = mutableListOf<String>()
         val folders = db.bookmarks().allFolders().toMutableList()
@@ -52,6 +56,14 @@ class Bridge(private val db: BrowserDb, private val settings: SettingsStore) {
             val id = UUID.randomUUID().toString()
             db.workspaces().upsertGroup(TabGroupEntity(id, ws, g.name, g.color, createdAt = System.currentTimeMillis()))
             groupIds[g.name] = id
+        }
+        // Group names from pasted lists ("# Reading") and the optional catch-all group.
+        val fallback = newGroup?.trim()?.takeIf { it.isNotEmpty() }
+        val wanted = (preview.result.items.filterIndexed { i, it -> i in chosen && it.kind == ImportKind.TAB }.mapNotNull { it.group } + listOfNotNull(fallback)).distinct()
+        if (!tabsAsBookmarks) wanted.filter { it !in groupIds }.forEachIndexed { n, name ->
+            val id = UUID.randomUUID().toString()
+            db.workspaces().upsertGroup(TabGroupEntity(id, ws, name, Accents[(groupIds.size + n) % Accents.size], createdAt = System.currentTimeMillis()))
+            groupIds[name] = id
         }
         val now = System.currentTimeMillis()
         var pos = db.tabs().maxPosition()
@@ -67,7 +79,7 @@ class Bridge(private val db: BrowserDb, private val settings: SettingsStore) {
                     }
                     item.kind == ImportKind.TAB -> {
                         val e = TabEntity(UUID.randomUUID().toString(), item.url, item.title.ifBlank { item.url }, UrlTools.host(item.url), UrlTools.duplicateKey(item.url),
-                            state = TabState.ARCHIVED.name, workspaceId = ws, groupId = item.group?.let { groupIds[it] },
+                            state = TabState.ARCHIVED.name, workspaceId = ws, groupId = (item.group ?: fallback)?.let { groupIds[it] },
                             createdAt = if (item.addedAt > 0) item.addedAt else now, lastAccessedAt = now, lastArchivedAt = now,
                             isPinned = item.pinned, tags = item.tags.joinToString(","), position = ++pos)
                         db.tabs().upsert(e)
