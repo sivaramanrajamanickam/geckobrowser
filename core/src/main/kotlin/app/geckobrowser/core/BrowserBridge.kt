@@ -83,8 +83,12 @@ object BrowserBridge {
     }
 
     private fun looksLikeCsv(t: String): Boolean {
-        val first = t.lineSequence().firstOrNull()?.lowercase() ?: return false
-        return first.contains(",") && (first.contains("url") || first.contains("http"))
+        val lines = t.lineSequence().filter { it.isNotBlank() }.take(3).toList()
+        val first = lines.firstOrNull()?.lowercase() ?: return false
+        if (!first.contains(",")) return false
+        val headerCells = splitCsv(first).map { it.trim() }
+        if (headerCells.any { it == "url" || it == "link" || it == "href" }) return true
+        return lines.size >= 2 && lines.all { it.contains(",") && it.contains("http") }
     }
 
     fun parse(text: String): ImportResult = when (val f = detect(text)) {
