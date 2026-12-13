@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Gecko Browser</string>
+    <string name="shortcut_new_tab">New tab</string>
+    <string name="shortcut_private">Private tab</string>
+    <string name="shortcut_archive">Tab archive</string>
+</resources>

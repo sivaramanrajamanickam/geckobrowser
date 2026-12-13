@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="new_tab" android:enabled="true" android:icon="@drawable/ic_stat_browser" android:shortcutShortLabel="@string/shortcut_new_tab">
+        <intent android:action="app.geckobrowser.NEW_TAB" android:targetPackage="app.geckobrowser" android:targetClass="app.geckobrowser.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="private_tab" android:enabled="true" android:icon="@drawable/ic_stat_browser" android:shortcutShortLabel="@string/shortcut_private">
+        <intent android:action="app.geckobrowser.PRIVATE_TAB" android:targetPackage="app.geckobrowser" android:targetClass="app.geckobrowser.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="archive" android:enabled="true" android:icon="@drawable/ic_stat_browser" android:shortcutShortLabel="@string/shortcut_archive">
+        <intent android:action="app.geckobrowser.ARCHIVE" android:targetPackage="app.geckobrowser" android:targetClass="app.geckobrowser.MainActivity" />
+    </shortcut>
+</shortcuts>
