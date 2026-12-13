@@ -1,0 +1,67 @@
+{
+  "format": "geckobrowser-market",
+  "version": 1,
+  "name": "Siva's add-ons",
+  "updated": "2026-12-13",
+  "items": [
+    {
+      "id": "dark-everywhere",
+      "type": "userscript",
+      "name": "Dark everywhere",
+      "version": "1.0.0",
+      "summary": "Gentle dark look for bright websites",
+      "description": "Inverts bright pages to a soft dark theme and keeps photos and videos natural. Sites that are already dark are left alone.",
+      "author": "Gecko Browser",
+      "url": "scripts/dark-everywhere.user.js",
+      "sha256": "6be7dfee69f81762e429d1dfc21daf22d80fe5314cecb3b5f71b3aefac2bfe46",
+      "permissions": [],
+      "matches": [
+        "*://*/*"
+      ],
+      "tags": [
+        "theme",
+        "dark"
+      ],
+      "changelog": "First version."
+    },
+    {
+      "id": "unstick-headers",
+      "type": "userscript",
+      "name": "Unstick headers",
+      "version": "1.0.0",
+      "summary": "Stops sticky bars covering the page",
+      "description": "Turns big fixed headers and footers into normal page parts so you can see more on a small screen.",
+      "author": "Gecko Browser",
+      "url": "scripts/unstick-headers.user.js",
+      "sha256": "74dc962454b60ab2a2980d9be585fa85d41fd5a7ae54c90e9c4707d3bb877f88",
+      "permissions": [],
+      "matches": [
+        "*://*/*"
+      ],
+      "tags": [
+        "reading",
+        "layout"
+      ],
+      "changelog": "First version."
+    },
+    {
+      "id": "reading-time",
+      "type": "userscript",
+      "name": "Reading time badge",
+      "version": "1.0.0",
+      "summary": "Shows how long an article takes to read",
+      "description": "Counts the words in an article and shows a small badge with the reading time. Tap it to dismiss.",
+      "author": "Gecko Browser",
+      "url": "scripts/reading-time.user.js",
+      "sha256": "4f47c8fbe93100498f8e4bc74117b01e0ca5551beca414fbcf8606a6fd89729f",
+      "permissions": [],
+      "matches": [
+        "*://*/*"
+      ],
+      "tags": [
+        "reading"
+      ],
+      "changelog": "First version."
+    }
+  ]
+}

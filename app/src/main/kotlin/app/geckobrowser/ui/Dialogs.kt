@@ -112,7 +112,7 @@ fun RequestHost(c: AppController) {
         }
         is BrowserRequest.ContextMenu -> ContextMenuSheet(c, r, done)
         is BrowserRequest.ExternalApp -> ConfirmDialog("Open in another app?", "This page wants to open ${r.uri.substringBefore(':')}: links in an app on your phone.", "Open", danger = false, onDismiss = done) {
-            runCatching { c.activity.startActivity(Intent.parseUri(r.uri, Intent.URI_INTENT_SCHEME).addCategory(Intent.CATEGORY_BROWSABLE).setComponent(null).setSelector(null)) }
+            runCatching { c.activity.startActivity(Intent.parseUri(r.uri, Intent.URI_INTENT_SCHEME).apply { addCategory(Intent.CATEGORY_BROWSABLE); component = null; selector = null }) }
                 .onFailure { g.toast("No app can open this link") }
         }
         is BrowserRequest.Malware -> AlertDialog(onDismissRequest = { }, icon = { Icon(Icons.Rounded.Warning, null, tint = StateColors.danger) },
