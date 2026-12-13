@@ -29,6 +29,7 @@ object StateColors {
     val suspended = Color(0xFFFDCB6E)
     val archived = Color(0xFF74B9FF)
     val danger = Color(0xFFE5484D)
+    val warning = Color(0xFFF0A020)
 }
 
 private fun scheme(accent: Color, dark: Boolean, highContrast: Boolean): ColorScheme {

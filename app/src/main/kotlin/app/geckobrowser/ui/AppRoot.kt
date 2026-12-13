@@ -55,7 +55,7 @@ class AppController(val activity: MainActivity) {
             "focus_address" -> { nav.home(); chrome.editing = true }
             "new_tab" -> { nav.home(); g.tabs.newTab(HOME_URL); chrome.editing = true }
             "private_tab" -> { nav.home(); g.tabs.newTab(HOME_URL, private = true) }
-            "close_tab" -> t?.let { g.tabs.close(it.id) }
+            "close_tab" -> t?.let { tt -> g.tabs.confirmIfUnsaved(tt, "close this tab") { g.tabs.close(tt.id) } }
             "reload" -> t?.session?.reload()
             "stop" -> { if (chrome.editing) chrome.editing = false else t?.session?.stop() }
             "back" -> if (!nav.back()) t?.session?.goBack()
@@ -188,7 +188,9 @@ private fun ScreenHost(s: Screen, c: AppController) {
         Screen.History -> HistoryScreen(c)
         Screen.Downloads -> DownloadsScreen(c)
         Screen.RecentlyClosed -> RecentlyClosedScreen(c)
-        is Screen.OfflineCopy -> OfflineCopyScreen(c, s.snapshotId)
+        is Screen.OfflineCopy -> SavedCopyScreen(c, s.snapshotId)
+        Screen.SavedCopies -> SavedCopiesScreen(c)
+        Screen.Autofill -> AutofillScreen(c)
         Screen.Settings -> SettingsScreen(c)
         is Screen.SettingsPage -> SettingsPageScreen(c, s.page)
         Screen.Storage -> StorageScreen(c)

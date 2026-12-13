@@ -222,8 +222,14 @@ fun SettingsPageScreen(c: AppController, page: String) {
                         SliderRow("Live tabs at most", p.maxLiveTabs.toFloat(), 1f..10f, 8, { "${it.toInt()}" }) { v -> set { it.copy(maxLiveTabs = v.toInt()) } }
                         SliderRow("Move to deep storage after", p.deepStorageDays.toFloat(), 1f..60f, 0, { "${it.toInt()} days" }) { v -> set { it.copy(deepStorageDays = v.toInt()) } }
                     }
-                    SectionTitle("When a tab is archived, save")
-                    Card { ChoiceRows(listOf("visual" to "A picture (small)", "offline" to "An offline PDF copy (bigger)", "both" to "Both", "none" to "Nothing but the link and text"), p.snapshotMode) { v -> set { it.copy(snapshotMode = v) } } }
+                    SectionTitle("When a tab sleeps or is archived, keep")
+                    Card { ChoiceRows(listOf("visual" to "A picture (small)", "reader" to "A reader copy with text and pictures (small, searchable)", "offline" to "An offline PDF copy (bigger)", "both" to "Picture and PDF", "none" to "Nothing but the link and text"), p.snapshotMode) { v -> set { it.copy(snapshotMode = v) } } }
+                    SectionTitle("Battery and safety")
+                    Card {
+                        SwitchRow("Save battery", p.batteryAware, "When the battery is at 20% or Battery Saver is on, tabs sleep twice as soon and one fewer tab stays live") { v -> set { it.copy(batteryAware = v) } }
+                        Divider()
+                        SwitchRow("Ask before losing typed text", p.warnUnsavedForms, "When you sleep, archive or close a tab with a half-filled form") { v -> set { it.copy(warnUnsavedForms = v) } }
+                    }
                     SectionTitle("Other")
                     Card {
                         SwitchRow("Group tabs by site", p.autoGroupByDomain, null) { v -> set { it.copy(autoGroupByDomain = v) } }
@@ -254,6 +260,26 @@ fun SettingsPageScreen(c: AppController, page: String) {
                         SwitchRow("Safe Browsing", p.safeBrowsing, "Warns about phishing and malware") { v -> set { it.copy(safeBrowsing = v) } }; Divider()
                         SwitchRow("JavaScript", p.javascript, "Turning it off breaks most sites") { v -> set { it.copy(javascript = v) } }
                     }
+                    SectionTitle("Fingerprinting")
+                    Card {
+                        SwitchRow("Resist fingerprinting everywhere", p.fingerprintProtection, "Hides details sites use to recognise your phone (screen, fonts, canvas). May change how some sites look.") { v -> set { it.copy(fingerprintProtection = v) } }; Divider()
+                        SwitchRow("Resist fingerprinting in private tabs", p.fingerprintProtectionPrivate || p.fingerprintProtection, null, enabled = !p.fingerprintProtection) { v -> set { it.copy(fingerprintProtectionPrivate = v) } }
+                    }
+                    SectionTitle("Secure DNS (DNS over HTTPS)")
+                    Card {
+                        ChoiceRows(listOf("off" to "Off (use your network's DNS)", "first" to "On, fall back to normal DNS if it fails", "only" to "Always (sites fail to load if secure DNS is unreachable)"), p.dohMode) { v -> set { it.copy(dohMode = v) } }
+                        if (p.dohMode != "off") {
+                            Divider()
+                            ChoiceRows(listOf(
+                                "https://mozilla.cloudflare-dns.com/dns-query" to "Cloudflare",
+                                "https://dns.quad9.net/dns-query" to "Quad9 (blocks known malware)",
+                                "https://dns.nextdns.io" to "NextDNS",
+                                "https://dns.adguard-dns.com/dns-query" to "AdGuard (blocks ads)",
+                            ), p.dohUri) { v -> set { it.copy(dohUri = v) } }
+                        }
+                    }
+                    Text("Private tabs and these settings stop sites and other people on this phone from tracking you. They don't hide your browsing from your internet provider, your employer or school network, or the websites you sign in to. Secure DNS hides which sites you look up from the network, not the sites' addresses themselves.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(20.dp))
                     SectionTitle("History")
                     Card {
                         SwitchRow("Save history", p.saveHistory, null) { v -> set { it.copy(saveHistory = v) } }
@@ -270,6 +296,8 @@ fun SettingsPageScreen(c: AppController, page: String) {
                         SwitchRow("Unlock with fingerprint", p.vaultBiometrics, "Uses Android's secure hardware") { v -> set { it.copy(vaultBiometrics = v) }; if (!v) g.scope.launch { g.vault.disableBiometrics() } }
                         SliderRow("Lock automatically after", p.vaultAutoLockMin.toFloat(), 1f..60f, 0, { "${it.toInt()} min" }) { v -> set { it.copy(vaultAutoLockMin = v.toInt()) } }
                         SliderRow("Clear copied passwords after", p.vaultClipboardClearSec.toFloat(), 10f..120f, 0, { "${it.toInt()} s" }) { v -> set { it.copy(vaultClipboardClearSec = v.toInt()) } }
+                        Divider()
+                        Row2("Autofill in other apps", "Use your saved passwords in apps and other browsers", Icons.Rounded.Password, onClick = { c.nav.go(Screen.Autofill) })
                     }
                 }
                 "desktop" -> {
@@ -278,6 +306,9 @@ fun SettingsPageScreen(c: AppController, page: String) {
                         SwitchRow("Show the Touch Navigator", p.navigatorEnabled, "Floating controls on desktop sites") { v -> set { it.copy(navigatorEnabled = v) } }
                         SliderRow("Navigator size", p.navigatorSize, 0.8f..1.5f, 6, { "${(it * 100).toInt()}%" }) { v -> set { it.copy(navigatorSize = v) } }
                         SliderRow("Pointer speed", p.mouseSpeed, 0.5f..3f, 0, { "%.1f×".format(it) }) { v -> set { it.copy(mouseSpeed = v) } }
+                        SliderRow("Navigator opacity", p.navigatorOpacity, 0.3f..1f, 0, { "${(it * 100).toInt()}%" }) { v -> set { it.copy(navigatorOpacity = v) } }
+                        Divider()
+                        SwitchRow("Touch-friendly navigator", p.touchFriendlyNavigator, "Bigger buttons and no pointer: for people who prefer tapping") { v -> set { it.copy(touchFriendlyNavigator = v) } }
                         Divider()
                         Row2("Reset navigator position", null, onClick = { set { it.copy(navigatorX = -1f, navigatorY = 0.35f) } })
                     }
@@ -298,16 +329,24 @@ fun SettingsPageScreen(c: AppController, page: String) {
                     SectionTitle("Colours")
                     Card { ChoiceRows(listOf("paper" to "Paper", "sepia" to "Sepia", "night" to "Night"), p.readerTheme) { v -> set { it.copy(readerTheme = v) } } }
                 }
-                "downloads" -> Card {
-                    SwitchRow("Ask where to save each file", p.askDownloadLocation, "Otherwise saved to Downloads/GeckoBrowser") { v -> set { it.copy(askDownloadLocation = v) } }; Divider()
-                    SwitchRow("Warn before risky files", p.warnDangerousDownloads, ".apk, .exe, scripts and similar") { v -> set { it.copy(warnDangerousDownloads = v) } }
+                "downloads" -> {
+                    SectionTitle("Download over")
+                    Card { ChoiceRows(listOf("any" to "Wi-Fi and mobile data", "wifi" to "Wi-Fi only (others wait until you're on Wi-Fi)"), p.downloadNetwork) { v -> set { it.copy(downloadNetwork = v) } } }
+                    Card {
+                        SwitchRow("Retry failed downloads", p.autoRetryDownloads, "Up to 5 times, waiting a bit longer each time") { v -> set { it.copy(autoRetryDownloads = v) } }; Divider()
+                        SwitchRow("Ask where to save each file", p.askDownloadLocation, "Otherwise saved to Downloads/GeckoBrowser") { v -> set { it.copy(askDownloadLocation = v) } }; Divider()
+                        SwitchRow("Warn before risky files", p.warnDangerousDownloads, ".apk, .exe, scripts and similar") { v -> set { it.copy(warnDangerousDownloads = v) } }
+                    }
+                    Text("Downloads continue in the background with a notification. A paused download continues where it stopped when the website allows it; if it doesn't, the browser tells you and starts again from the beginning.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(20.dp))
                 }
                 "developer" -> {
                     Card {
                         SwitchRow("Developer mode", p.developerMode, "Shows extra tools in menus") { v -> set { it.copy(developerMode = v) } }; Divider()
                         SwitchRow("Remote debugging", p.remoteDebugging, "Connect from desktop Firefox about:debugging over USB") { v -> set { it.copy(remoteDebugging = v) } }; Divider()
                         SwitchRow("Capture console messages", p.consoleCapture, "Only for tabs open in dev tools") { v -> set { it.copy(consoleCapture = v) } }; Divider()
-                        SwitchRow("Run userscripts", p.userScriptsEnabled, null) { v -> set { it.copy(userScriptsEnabled = v) } }
+                        SwitchRow("Run userscripts", p.userScriptsEnabled, null) { v -> set { it.copy(userScriptsEnabled = v) } }; Divider()
+                        SwitchRow("Run userscripts in private tabs", p.userScriptsInPrivate, "Off by default") { v -> set { it.copy(userScriptsInPrivate = v) } }
                     }
                     Text("Remote debugging: turn it on, connect the phone by USB with Android USB debugging enabled, then open about:debugging in Firefox on your computer.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(20.dp))

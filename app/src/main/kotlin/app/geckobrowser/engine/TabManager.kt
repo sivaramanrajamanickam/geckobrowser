@@ -5,6 +5,7 @@ import android.util.Log
 import app.geckobrowser.core.CompressionProfile
 import app.geckobrowser.core.TabAction
 import app.geckobrowser.core.TabFacts
+import app.geckobrowser.core.TabPriority
 import app.geckobrowser.core.TabPolicy
 import app.geckobrowser.core.TabState
 import app.geckobrowser.core.UrlTools
@@ -226,6 +227,9 @@ class TabManager(
 
     fun detachView(v: GeckoView) { if (view === v) view = null }
 
+    /** The on-screen view, if it is currently showing [t] (needed for pictures of the page). */
+    fun viewFor(t: BrowserTab): GeckoView? = view?.takeIf { it.session != null && it.session === t.session }
+
     private fun attachSelected(v: GeckoView) {
         val s = selected?.session ?: return
         if (v.session !== s) {
@@ -286,6 +290,11 @@ class TabManager(
             snapshots.indexText(t.entity.url, t.entity.title, text)
             if (mode == "offline" || mode == "both") {
                 snapshots.savePdf(s, t.entity.url, t.entity.title)?.let { snap -> update(t) { it.copy(snapshotId = snap.id) } }
+            }
+            if (mode == "reader") {
+                shield.ask(s, "article", timeoutMs = 10_000)?.optJSONObject("data")?.let { a ->
+                    snapshots.saveReader(a, protected = false)?.let { snap -> update(t) { it.copy(snapshotId = snap.id) } }
+                }
             }
             t.sessionState?.let { db.sessions().put(SessionStateEntity(t.id, it.toString(), System.currentTimeMillis())) }
         }
@@ -363,9 +372,11 @@ class TabManager(
                 isBoosted = t.boosted.value, isPrivate = t.private, groupId = t.entity.groupId,
                 playingMedia = t.playingMedia.value, activeDownload = downloads.isDownloading(t.id),
                 hasUnsavedForm = formData, isLoading = t.loading.value, deepStored = t.entity.deepStored,
+                priority = TabPriority.entries.getOrElse(t.entity.priority) { TabPriority.NORMAL },
             )
         }
-        val actions = TabPolicy.decide(facts, prefs.lifecycle(protectedGroups), System.currentTimeMillis(), memoryPressure)
+        val batteryLow = prefs.batteryAware && batteryLow()
+        val actions = TabPolicy.decide(facts, prefs.lifecycle(protectedGroups), System.currentTimeMillis(), memoryPressure, batteryLow)
         for (a in actions) {
             val t = tab(a.tabId) ?: continue
             when (a) {
@@ -495,6 +506,27 @@ class TabManager(
             }
         }, { e -> Log.d("Tabs", "Thumbnail capture failed", e) })
     }
+
+    /** Battery at or below 20% and not charging, or Battery Saver on. */
+    fun batteryLow(): Boolean {
+        val pm = context.getSystemService(android.os.PowerManager::class.java)
+        if (pm?.isPowerSaveMode == true) return true
+        val bm = context.getSystemService(android.os.BatteryManager::class.java) ?: return false
+        val level = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        return level in 0..20 && !bm.isCharging
+    }
+
+    /** Asks first when the page has text the person typed that would be lost. */
+    fun confirmIfUnsaved(t: BrowserTab, action: String, proceed: () -> Unit) {
+        val s = t.session
+        if (s == null || !settings.current.warnUnsavedForms) { proceed(); return }
+        scope.launch {
+            val typed = runCatching { s.containsFormData().await() }.getOrDefault(false)
+            if (typed) emit(BrowserRequest.UnsavedForm(t.id, action, proceed)) else proceed()
+        }
+    }
+
+    fun setPriority(t: BrowserTab, p: TabPriority) = update(t) { it.copy(priority = p.ordinal) }
 
     private fun lowStorage(): Boolean = context.filesDir.usableSpace < 500L * 1024 * 1024
 

@@ -86,6 +86,13 @@ interface SnapshotDao {
     @Query("SELECT COALESCE(SUM(bytes),0) FROM snapshots") suspend fun totalBytes(): Long
     @Insert suspend fun addAsset(a: SnapshotAssetEntity)
     @Query("DELETE FROM snapshot_assets WHERE snapshotId = :id") suspend fun deleteAssets(id: String)
+    @Query("SELECT * FROM snapshot_assets WHERE snapshotId = :id") suspend fun assets(id: String): List<SnapshotAssetEntity>
+    @Query("SELECT COUNT(*) FROM snapshot_assets WHERE hash = :hash") suspend fun assetRefs(hash: String): Int
+    @Query("SELECT * FROM snapshot_assets") suspend fun allAssets(): List<SnapshotAssetEntity>
+    @Query("UPDATE snapshots SET tags = :tags WHERE id = :id") suspend fun setTags(id: String, tags: String)
+    @Query("UPDATE snapshots SET favourite = :fav WHERE id = :id") suspend fun setFavourite(id: String, fav: Boolean)
+    @Query("UPDATE snapshots SET title = :title WHERE id = :id") suspend fun rename(id: String, title: String)
+    @Query("SELECT * FROM snapshots WHERE url = :url ORDER BY createdAt DESC") suspend fun forUrl(url: String): List<SnapshotEntity>
 
     @Insert suspend fun insertText(t: PageTextEntity)
     @Query("DELETE FROM page_text WHERE url = :url") suspend fun deleteText(url: String)
@@ -141,6 +148,7 @@ interface BookmarkDao {
 interface DownloadDao {
     @Query("SELECT * FROM downloads ORDER BY startedAt DESC") fun observe(): Flow<List<DownloadEntity>>
     @Query("SELECT * FROM downloads WHERE id = :id") suspend fun get(id: String): DownloadEntity?
+    @Query("SELECT * FROM downloads") suspend fun all(): List<DownloadEntity>
     @Query("SELECT * FROM downloads WHERE url = :url AND status = 'DONE' LIMIT 1") suspend fun doneForUrl(url: String): DownloadEntity?
     @Upsert suspend fun upsert(d: DownloadEntity)
     @Query("UPDATE downloads SET doneBytes = :done, totalBytes = :total, status = :status WHERE id = :id") suspend fun progress(id: String, done: Long, total: Long, status: String)

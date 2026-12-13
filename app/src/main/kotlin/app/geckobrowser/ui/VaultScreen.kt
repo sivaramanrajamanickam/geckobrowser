@@ -131,6 +131,7 @@ private fun VaultLocked(c: AppController) {
     var busy by remember { mutableStateOf(false) }
     var bio by remember { mutableStateOf(false) }
     var wipe by remember { mutableStateOf(false) }
+    var recover by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { bio = prefs.vaultBiometrics && g.vault.biometricEnrolled() }
     fun tryBio() = g.scope.launch {
         val cipher = g.vault.unlockCipher() ?: run { error = "Fingerprint unlock needs to be set up again. Use your master password."; return@launch }
@@ -144,13 +145,39 @@ private fun VaultLocked(c: AppController) {
             PasswordField(pw, "Master password") { pw = it; error = null }
             error?.let { Text(it, color = StateColors.danger, style = MaterialTheme.typography.bodySmall) }
             Button(enabled = pw.isNotEmpty() && !busy, onClick = {
-                busy = true; g.scope.launch { if (!g.vault.unlock(pw.toCharArray())) error = "Wrong master password"; pw = ""; busy = false }
+                busy = true; g.scope.launch {
+                    if (!g.vault.unlock(pw.toCharArray())) {
+                        val wait = g.vault.lockoutRemainingMs(); val n = g.vault.failedAttempts()
+                        error = if (wait > 0) "Too many wrong attempts. Try again in ${(wait + 999) / 1000} seconds. Your vault is safe and nothing was deleted."
+                            else "Wrong master password" + (if (n >= 3) " ($n wrong attempts; after 5 the vault pauses for a while)" else "")
+                    }
+                    pw = ""; busy = false
+                }
             }, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Unlocking…" else "Unlock") }
             if (bio) OutlinedButton(onClick = { tryBio() }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Rounded.Fingerprint, null); Spacer(Modifier.width(8.dp)); Text("Use fingerprint") }
-            TextButton(onClick = { wipe = true }) { Text("Forgot master password?") }
+            var hasRecovery by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) { hasRecovery = g.vault.hasRecoveryKey() }
+            if (hasRecovery) TextButton(onClick = { recover = true }) { Text("Forgot it? Use your recovery key") }
+            TextButton(onClick = { wipe = true }) { Text(if (hasRecovery) "Lost the recovery key too?" else "Forgot master password?") }
         }
     }
-    if (wipe) ConfirmDialog("Start over?", "Without the master password the saved logins can't be decrypted by anyone. You can delete the vault and create a new one. Every saved login will be lost.", "Delete vault",
+    if (recover) {
+        var key by remember { mutableStateOf("") }; var n1 by remember { mutableStateOf("") }; var n2 by remember { mutableStateOf("") }; var err by remember { mutableStateOf("") }
+        AlertDialog({ recover = false }, title = { Text("Use recovery key") }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Type the recovery key you wrote down when you created it, then choose a new master password.")
+                OutlinedTextField(key, { key = it }, label = { Text("XXXX-XXXX-…") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                PasswordField(n1, "New master password") { n1 = it }; StrengthBar(n1); PasswordField(n2, "Repeat new password") { n2 = it }
+                if (err.isNotEmpty()) Text(err, color = StateColors.danger)
+            }
+        }, confirmButton = { TextButton(enabled = key.length >= 32 && n1.length >= 8 && n1 == n2, onClick = {
+            g.scope.launch {
+                if (g.vault.recover(key, n1.toCharArray())) { recover = false; g.toast("Vault unlocked with your new master password") }
+                else { val w = g.vault.lockoutRemainingMs(); err = if (w > 0) "Too many wrong attempts. Try again in ${(w + 999) / 1000} s." else "That recovery key doesn't match." }
+            }
+        }) { Text("Recover") } }, dismissButton = { TextButton(onClick = { recover = false }) { Text("Cancel") } })
+    }
+    if (wipe) ConfirmDialog("Start over?", "Without the master password or recovery key the saved logins can't be decrypted by anyone, including us: there is no back door. You can delete the vault and create a new one. Every saved login will be lost.", "Delete vault",
         onDismiss = { wipe = false }) { g.scope.launch { g.vault.wipe() } }
 }
 
@@ -167,12 +194,29 @@ private fun VaultList(c: AppController) {
     var pendingBackup by remember { mutableStateOf<String?>(null) }
     var importText by remember { mutableStateOf<String?>(null) }
     var bioEnrolled by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) { bioEnrolled = g.vault.biometricEnrolled() }
+    var hasRecovery by remember { mutableStateOf(true) }
+    var shownKey by remember { mutableStateOf<String?>(null) }
+    var csvExport by remember { mutableStateOf(false) }
+    var pendingCsv by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { bioEnrolled = g.vault.biometricEnrolled(); hasRecovery = g.vault.hasRecoveryKey() }
+    val dupes = remember(items) { g.vault.duplicates() }
     val reused = remember(items) { g.vault.reusedPasswords() }
     val ctx = LocalContext.current
     val saveDoc = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         val text = pendingBackup; pendingBackup = null
         if (uri != null && text != null) runCatching { ctx.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } }.onSuccess { g.toast("Encrypted backup saved") }.onFailure { g.toast("Couldn't save the backup") }
+    }
+    val saveCsv = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        val text = pendingCsv; pendingCsv = null
+        if (uri != null && text != null) runCatching { ctx.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } }
+            .onSuccess { g.toast("CSV saved. Delete it once you've imported it elsewhere.") }.onFailure { g.toast("Couldn't save the file") }
+    }
+    val openCsv = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) g.scope.launch {
+            val text = runCatching { ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() } }.getOrNull()
+            if (text == null) g.toast("Couldn't read the file")
+            else runCatching { g.vault.importCsv(text) }.onSuccess { n -> g.toast("Imported $n logins (duplicates skipped)") }.onFailure { g.toast(it.message ?: "Not a password CSV") }
+        }
     }
     val openDoc = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importText = runCatching { ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() } }.getOrNull()
@@ -191,10 +235,25 @@ private fun VaultList(c: AppController) {
             DropdownMenuItem({ Text("Change master password") }, { menu = false; changeMaster = true })
             DropdownMenuItem({ Text("Export encrypted backup") }, { menu = false; backupMode = "export" })
             DropdownMenuItem({ Text("Import backup") }, { menu = false; openDoc.launch(arrayOf("application/json", "text/plain", "*/*")) })
+            DropdownMenuItem({ Text(if (hasRecovery) "New recovery key" else "Create recovery key") }, { menu = false; g.scope.launch { shownKey = g.vault.createRecoveryKey(); hasRecovery = true } })
+            DropdownMenuItem({ Text("Import passwords (CSV)") }, { menu = false; openCsv.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*")) })
+            DropdownMenuItem({ Text("Export passwords (CSV, not encrypted)") }, { menu = false; csvExport = true })
             DropdownMenuItem({ Text("Settings") }, { menu = false; c.nav.go(Screen.SettingsPage("security")) })
         }
     }) {
         SearchField(q, "Search passwords") { q = it }
+        if (!hasRecovery) Card(padding = PaddingValues(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Key, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Create a recovery key", style = MaterialTheme.typography.titleSmall)
+                    Text("If you ever forget your master password, this key opens the vault. Write it on paper; it is never uploaded.", style = MaterialTheme.typography.bodySmall)
+                }
+                TextButton(onClick = { g.scope.launch { shownKey = g.vault.createRecoveryKey(); hasRecovery = true } }) { Text("Create") }
+            }
+        }
+        if (dupes.isNotEmpty()) Text("${dupes.size} logins are saved twice for the same site and username.", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
         if (reused.isNotEmpty()) Card(padding = PaddingValues(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Warning, null, tint = StateColors.suspended); Spacer(Modifier.width(10.dp))
@@ -225,6 +284,24 @@ private fun VaultList(c: AppController) {
         }
     }
     edit?.let { item -> VaultEditor(item, onDone = { edit = null }) }
+    shownKey?.let { k ->
+        AlertDialog({ }, title = { Text("Your recovery key") }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Write this down and keep it somewhere safe, away from your phone. It is shown only now. Anyone who has it can open your vault. Any older recovery key no longer works.")
+                Text(k, style = MaterialTheme.typography.titleMedium, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+            }
+        }, confirmButton = { TextButton(onClick = { shownKey = null }) { Text("I wrote it down") } })
+    }
+    if (csvExport) {
+        var typed by remember { mutableStateOf("") }
+        AlertDialog({ csvExport = false }, icon = { Icon(Icons.Rounded.Warning, null, tint = StateColors.danger) }, title = { Text("Export without encryption?") }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("A CSV file contains every username and password in plain text. Any app or person who can open the file can read them. Use it only to move to another password manager, then delete it. For backups, use \"Export encrypted backup\" instead.")
+                OutlinedTextField(typed, { typed = it }, label = { Text("Type EXPORT to continue") }, singleLine = true)
+            }
+        }, confirmButton = { TextButton(enabled = typed.trim() == "EXPORT", onClick = { csvExport = false; pendingCsv = g.vault.exportCsv(); saveCsv.launch("passwords.csv") }) { Text("Export", color = StateColors.danger) } },
+            dismissButton = { TextButton(onClick = { csvExport = false }) { Text("Cancel") } })
+    }
     if (changeMaster) {
         var old by remember { mutableStateOf("") }; var n1 by remember { mutableStateOf("") }; var n2 by remember { mutableStateOf("") }; var err by remember { mutableStateOf("") }
         AlertDialog({ changeMaster = false }, title = { Text("Change master password") }, text = {

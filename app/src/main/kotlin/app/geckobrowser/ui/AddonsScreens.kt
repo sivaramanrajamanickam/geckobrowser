@@ -32,6 +32,8 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.Verified
@@ -69,6 +71,8 @@ import app.geckobrowser.core.MarketItem
 import app.geckobrowser.core.UserScriptMeta
 import app.geckobrowser.core.UserScripts
 import app.geckobrowser.data.UserScriptEntity
+import app.geckobrowser.engine.Addons
+import app.geckobrowser.engine.BrowserRequest
 import app.geckobrowser.graph
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -95,7 +99,7 @@ fun AddonsScreen(c: AppController) {
             val f = withContext(Dispatchers.IO) {
                 runCatching { File(ctx.filesDir, "xpi").apply { mkdirs() }.let { d -> File(d, "local-${System.currentTimeMillis()}.xpi").also { out -> ctx.contentResolver.openInputStream(uri)!!.use { i -> out.outputStream().use { i.copyTo(it) } } } } }.getOrNull()
             }
-            if (f == null) g.toast("Couldn't read the file") else g.addons.install("file://" + f.absolutePath)
+            if (f == null) g.toast("Couldn't read the file") else g.addons.checkThenInstall("file://" + f.absolutePath)
         }
     }
     LaunchedEffect(Unit) { g.addons.refresh() }
@@ -119,6 +123,15 @@ fun AddonsScreen(c: AppController) {
                 }
             }
             if (status.isNotBlank()) item { Text(status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) }
+            item {
+                var emergency by remember { mutableStateOf(g.addons.emergencyDisabled()) }
+                Card {
+                    if (emergency.isEmpty()) Row2("Turn off all add-ons", "Emergency switch if a page or the browser misbehaves", Icons.Rounded.PowerSettingsNew, iconTint = StateColors.danger,
+                        onClick = { g.addons.disableAll { n -> emergency = g.addons.emergencyDisabled(); g.toast(if (n == 0) "No add-ons were on" else "Turned off $n add-on(s)") } })
+                    else Row2("Turn add-ons back on", "${emergency.size} add-on(s) were turned off by the emergency switch", Icons.Rounded.PowerSettingsNew,
+                        onClick = { g.addons.restoreAfterEmergency(); emergency = emptySet(); g.toast("Add-ons turned back on") })
+                }
+            }
             item { SectionTitle("Extensions") }
             if (exts.isEmpty()) item { Text("No extensions yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp)) }
             items(exts, key = { it.id }) { e -> ExtensionCard(e, onRemove = { removing = e }, onOptions = { e.metaData.optionsPageUrl?.let { u -> g.tabs.newTab(u); c.nav.home() } }) }
@@ -128,7 +141,7 @@ fun AddonsScreen(c: AppController) {
         var url by remember { mutableStateOf("https://") }
         AlertDialog({ installUrl = false }, title = { Text("Install extension") }, text = {
             Column { Text("Paste the address of a signed .xpi file.", style = MaterialTheme.typography.bodySmall); OutlinedTextField(url, { url = it }, singleLine = true, modifier = Modifier.padding(top = 8.dp)) }
-        }, confirmButton = { TextButton(enabled = url.startsWith("https://") && url.length > 10, onClick = { installUrl = false; g.addons.install(url.trim()) }) { Text("Install") } },
+        }, confirmButton = { TextButton(enabled = url.startsWith("https://") && url.length > 10, onClick = { installUrl = false; g.addons.checkThenInstall(url.trim()) }) { Text("Install") } },
             dismissButton = { TextButton(onClick = { installUrl = false }) { Text("Cancel") } })
     }
     removing?.let { e -> ConfirmDialog("Remove ${e.metaData.name}?", "The extension and its saved data are removed.", "Remove", onDismiss = { removing = null }) { g.addons.uninstall(e) } }
@@ -278,9 +291,38 @@ fun MarketScreen(c: AppController) {
     }
 }
 
-private fun install(c: AppController, src: String, item: MarketItem) {
+private fun install(c: AppController, src: String, item: MarketItem, confirmed: Boolean = false) {
     c.g.scope.launch {
-        runCatching { c.g.addons.installFromMarket(src, item) }.onFailure { c.g.toast(it.message ?: "Install failed") }
+        runCatching { c.g.addons.installFromMarket(src, item, confirmed) }.onFailure { e ->
+            if (e is Addons.NeedsConfirmation) c.g.tabs.emit(BrowserRequest.ScriptRemoteFiles(e.name, e.urls) { install(c, src, item, true) })
+            else c.g.toast(e.message ?: "Install failed")
+        }
+    }
+}
+
+/**
+ * Installs a userscript. If it wants to download extra code (@require) or files (@resource), the
+ * person sees the list first and nothing is fetched until they agree.
+ */
+fun installScriptUi(c: AppController, source: String, from: String?, confirmed: Boolean = false, onDone: (UserScriptEntity) -> Unit = { c.g.toast("Installed ${it.name}") }, onError: (String) -> Unit = { c.g.toast(it) }) {
+    c.g.scope.launch {
+        runCatching { c.g.addons.installScript(source, from, confirmedRemote = confirmed) }
+            .onSuccess(onDone)
+            .onFailure { e ->
+                if (e is Addons.NeedsConfirmation) c.g.tabs.emit(BrowserRequest.ScriptRemoteFiles(e.name, e.urls) { installScriptUi(c, source, from, true, onDone, onError) })
+                else onError(e.message ?: "Not a userscript")
+            }
+    }
+}
+
+private fun importScriptsUi(c: AppController, text: String, confirmed: Boolean = false) {
+    c.g.scope.launch {
+        runCatching { c.g.addons.importScripts(text, confirmed) }
+            .onSuccess { n -> c.g.toast("Imported $n script(s)") }
+            .onFailure { e ->
+                if (e is Addons.NeedsConfirmation) c.g.tabs.emit(BrowserRequest.ScriptRemoteFiles(e.name, e.urls) { importScriptsUi(c, text, true) })
+                else c.g.toast(e.message ?: "Couldn't import")
+            }
     }
 }
 
@@ -297,10 +339,18 @@ fun UserScriptsScreen(c: AppController) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) g.scope.launch {
             val text = withContext(Dispatchers.IO) { runCatching { ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() } }.getOrNull() }
-            runCatching { g.addons.installScript(text ?: "", null) }.onSuccess { g.toast("Installed ${it.name}") }.onFailure { g.toast(it.message ?: "Not a userscript") }
+            if (text == null) g.toast("Couldn't read the file") else importScriptsUi(c, text)
+        }
+    }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) g.scope.launch {
+            val json = g.addons.exportScripts()
+            withContext(Dispatchers.IO) { runCatching { ctx.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) } } }
+            g.toast("Exported ${list.size} script(s)")
         }
     }
     Page("Userscripts", { c.nav.back() }, subtitle = if (prefs.userScriptsEnabled) "${list.count { it.enabled }} active" else "Turned off in Developer settings", actions = {
+        IconButton(onClick = { export.launch("userscripts.json") }) { Icon(Icons.Rounded.IosShare, "Export all") }
         IconButton(onClick = { g.scope.launch { val n = g.addons.updateScripts(); g.toast(if (n == 0) "All scripts are up to date" else "Updated $n scripts") } }) { Icon(Icons.Rounded.Refresh, "Check for updates") }
     }) {
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
@@ -338,10 +388,9 @@ fun UserScriptsScreen(c: AppController) {
         }, confirmButton = { TextButton(enabled = !busy && url.startsWith("https://"), onClick = {
             busy = true
             g.scope.launch {
-                runCatching {
-                    val src = withContext(Dispatchers.IO) { java.net.URL(url.trim()).openStream().use { it.readBytes().decodeToString() } }
-                    g.addons.installScript(src, url.trim())
-                }.onSuccess { fromUrl = false; g.toast("Installed ${it.name}") }.onFailure { err = it.message ?: "Couldn't install" }
+                runCatching { withContext(Dispatchers.IO) { java.net.URL(url.trim()).openStream().use { it.readBytes().decodeToString() } } }
+                    .onSuccess { src -> fromUrl = false; installScriptUi(c, src, url.trim()) }
+                    .onFailure { err = it.message ?: "Couldn't download" }
                 busy = false
             }
         }) { Text("Install") } }, dismissButton = { TextButton(onClick = { fromUrl = false }) { Text("Cancel") } })
@@ -376,7 +425,7 @@ fun ScriptEditorScreen(c: AppController, id: String?) {
     }
     Page(if (id == null) "New userscript" else "Edit userscript", { c.nav.back() }, subtitle = error.ifEmpty { "Header OK" }, actions = {
         TextButton(enabled = error.isEmpty() && text != null, onClick = {
-            g.scope.launch { runCatching { g.addons.installScript(text!!, null) }.onSuccess { g.toast("Saved ${it.name}"); c.nav.back() }.onFailure { error = it.message ?: "Error" } }
+            installScriptUi(c, text!!, null, onDone = { g.toast("Saved ${it.name}"); c.nav.back() }, onError = { error = it })
         }) { Text("Save") }
     }) {
         val t = text

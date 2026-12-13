@@ -44,7 +44,9 @@ data class Prefs(
     val deepStorageDays: Int = 7,
     val maxLiveTabs: Int = 3,
     val autoGroupByDomain: Boolean = false,
-    val snapshotMode: String = "visual", // none | visual | offline | both
+    val snapshotMode: String = "visual", // none | visual | offline | both | reader (what to keep when a tab is put to sleep)
+    val batteryAware: Boolean = true, // sleep tabs sooner when the battery is low or Battery Saver is on
+    val warnUnsavedForms: Boolean = true,
     val closeDuplicatePrompt: Boolean = true,
     val workspaceId: String = "personal",
 
@@ -75,12 +77,17 @@ data class Prefs(
     val dataSaver: Boolean = false,
     val loadImages: Boolean = true,
     val preload: String = "wifi", // never | wifi | always
+    val dohMode: String = "off", // off | first (fallback to normal DNS) | only (never fall back)
+    val dohUri: String = "https://mozilla.cloudflare-dns.com/dns-query",
+    val fingerprintProtection: Boolean = false, // full protection everywhere (baseline protection is always on)
+    val fingerprintProtectionPrivate: Boolean = true,
 
     // Developer
     val developerMode: Boolean = false,
     val remoteDebugging: Boolean = false,
     val consoleCapture: Boolean = true,
     val userScriptsEnabled: Boolean = true,
+    val userScriptsInPrivate: Boolean = false,
 
     // Desktop mode
     val desktopDefault: Boolean = false,
@@ -91,6 +98,8 @@ data class Prefs(
     val navigatorX: Float = -1f,
     val navigatorY: Float = 0.35f,
     val mouseSpeed: Float = 1.2f,
+    val navigatorOpacity: Float = 0.92f,
+    val touchFriendlyNavigator: Boolean = false, // bigger buttons, no virtual mouse
     val shortcuts: Map<String, String> = DEFAULT_SHORTCUTS,
 
     // Reader
@@ -108,6 +117,8 @@ data class Prefs(
     // Downloads
     val askDownloadLocation: Boolean = false,
     val warnDangerousDownloads: Boolean = true,
+    val downloadNetwork: String = "any", // any (Wi-Fi and mobile data) | wifi (Wi-Fi only)
+    val autoRetryDownloads: Boolean = true,
 ) {
     fun lifecycle(protectedGroups: Set<String>): LifecycleSettings = LifecycleSettings(
         autoSuspend = autoSuspend, autoArchive = autoArchive, eligibleAfterMin = eligibleAfterMin,

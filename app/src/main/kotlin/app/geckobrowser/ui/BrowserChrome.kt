@@ -29,6 +29,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.rounded.PanTool
+import androidx.compose.ui.draw.alpha
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
@@ -164,6 +168,7 @@ fun MainMenu(chrome: ChromeState, nav: Navigator, tab: BrowserTab?, onDismiss: (
     val bookmarked by (if (record != null) g.db.bookmarks().observeByKey(record.dupKey) else kotlinx.coroutines.flow.flowOf(null)).collectAsState(initial = null)
     val boosted = tab?.boosted?.collectAsState()?.value ?: false
     val prefs by g.settings.prefs.collectAsState()
+    val scriptCmds = g.shield.menusByTab.collectAsState().value[tab?.id]?.size ?: 0
     fun act(f: () -> Unit): () -> Unit = { onDismiss(); f() }
     Sheet(onDismiss) {
         if (!isHome && record != null) {
@@ -196,23 +201,17 @@ fun MainMenu(chrome: ChromeState, nav: Navigator, tab: BrowserTab?, onDismiss: (
             add(Triple(Icons.Rounded.History, "History", act { nav.go(Screen.History) }))
             add(Triple(Icons.Rounded.Download, "Downloads", act { nav.go(Screen.Downloads) }))
             add(Triple(Icons.Rounded.Restore, "Recently closed", act { nav.go(Screen.RecentlyClosed) }))
+            add(Triple(Icons.Rounded.Inventory2, "Saved copies", act { nav.go(Screen.SavedCopies) }))
             add(Triple(Icons.Rounded.Password, "Passwords", act { nav.go(Screen.Vault) }))
             if (!isHome && tab != null) {
                 add(Triple(Icons.Rounded.FindInPage, "Find in page", act { chrome.findOpen = true }))
                 add(Triple(Icons.AutoMirrored.Rounded.MenuBook, "Reader", act { nav.go(Screen.Reader) }))
-                add(Triple(Icons.Rounded.Save, "Save offline", act {
-                    val s = tab.session ?: return@act
-                    g.toast("Saving page for offline reading…")
-                    g.scope.launch {
-                        val snap = g.snapshots.savePdf(s, tab.entity.url, tab.entity.title, protected = true)
-                        if (snap == null) g.toast("This page couldn't be saved")
-                        else { g.snapshots.indexText(tab.entity.url, tab.entity.title, g.snapshots.extractText(s)); g.tabs.update(tab) { it.copy(snapshotId = snap.id) }
-                            g.tabs.emit(app.geckobrowser.engine.BrowserRequest.Toast("Saved offline copy", "Open") { nav.go(Screen.OfflineCopy(snap.id)) }) }
-                    }
-                }))
+                add(Triple(Icons.Rounded.Save, "Save offline", act { chrome.saveSheetOpen = true }))
+                add(Triple(Icons.Rounded.Speed, "Tab priority", act { chrome.prioritySheetOpen = true }))
+                add(Triple(Icons.Rounded.Code, if (scriptCmds > 0) "Scripts ($scriptCmds)" else "Userscripts", act { chrome.scriptsSheetOpen = true }))
                 add(Triple(Icons.Rounded.Bolt, if (boosted) "Unboost" else "Boost tab", act { g.tabs.setBoost(tab, !boosted); g.toast(if (!boosted) "This tab gets priority and won't be suspended" else "Boost off") }))
-                add(Triple(Icons.Rounded.Bedtime, "Sleep tab", act { g.scope.launch { g.tabs.suspendTab(tab); g.toast("Tab is sleeping. Tap it to wake.") } }))
-                add(Triple(Icons.Rounded.Inventory2, "Archive tab", act { g.scope.launch { g.tabs.archiveTab(tab) } }))
+                add(Triple(Icons.Rounded.Bedtime, "Sleep tab", act { g.tabs.confirmIfUnsaved(tab, "put this tab to sleep") { g.scope.launch { g.tabs.suspendTab(tab); g.toast("Tab is sleeping. Tap it to wake.") } } }))
+                add(Triple(Icons.Rounded.Inventory2, "Archive tab", act { g.tabs.confirmIfUnsaved(tab, "archive this tab") { g.scope.launch { g.tabs.archiveTab(tab) } } }))
                 add(Triple(Icons.Rounded.PushPin, if (record?.isPinned == true) "Unpin" else "Pin tab", act { g.tabs.togglePin(tab) }))
                 add(Triple(Icons.Rounded.Shield, "Protect tab", act { g.tabs.toggleProtect(tab); g.toast(if (tab.entity.isProtected) "Protected: never suspended or archived" else "Protection off") }))
                 add(Triple(Icons.Rounded.Code, "Dev tools", act { nav.go(Screen.DevTools) }))
@@ -312,17 +311,27 @@ fun DesktopControls(chrome: ChromeState, tab: BrowserTab?) {
     val density = LocalDensity.current
     var expanded by remember { mutableStateOf(true) }
     var mouse by remember { mutableStateOf(false) }
+    var dragLock by remember { mutableStateOf(false) }
+    var hidden by remember { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val w = constraints.maxWidth.toFloat(); val h = constraints.maxHeight.toFloat()
-        val scale = prefs.navigatorSize
+        val touch = prefs.touchFriendlyNavigator
+        val scale = prefs.navigatorSize * (if (touch) 1.25f else 1f)
         val panelW = with(density) { (56.dp * scale).toPx() }
         var x by remember { mutableFloatStateOf(if (prefs.navigatorX < 0) w - panelW - with(density) { 8.dp.toPx() } else prefs.navigatorX * w) }
         var y by remember { mutableFloatStateOf(prefs.navigatorY * h) }
 
-        if (mouse && tab?.session != null) VirtualMouse(chrome, prefs.mouseSpeed)
+        if (mouse && !touch && tab?.session != null) VirtualMouse(chrome, prefs.mouseSpeed, dragLock)
+
+        if (hidden) {
+            // A small handle at the screen edge brings the navigator back.
+            Box(Modifier.align(Alignment.CenterEnd).size(14.dp, 72.dp).clip(RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)).clickable { hidden = false })
+            return@BoxWithConstraints
+        }
 
         Surface(
-            Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }.shadow(10.dp, RoundedCornerShape(20.dp))
+            Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }.alpha(prefs.navigatorOpacity).shadow(10.dp, RoundedCornerShape(20.dp))
                 .pointerInput(Unit) {
                     detectDragGestures(onDragEnd = {
                         g.scope.launch { g.settings.update { it.copy(navigatorX = (x / w).coerceIn(0f, 1f), navigatorY = (y / h).coerceIn(0f, 0.95f)) } }
@@ -336,15 +345,19 @@ fun DesktopControls(chrome: ChromeState, tab: BrowserTab?) {
                     val s = tab?.session
                     NavBtn(Icons.Rounded.KeyboardArrowUp, "Scroll up", scale) { s?.panZoomController?.scrollBy(ScreenLength.zero(), ScreenLength.fromVisualViewportHeight(-0.8), PanZoomController.SCROLL_BEHAVIOR_SMOOTH) }
                     NavBtn(Icons.Rounded.KeyboardArrowDown, "Scroll down", scale) { s?.panZoomController?.scrollBy(ScreenLength.zero(), ScreenLength.fromVisualViewportHeight(0.8), PanZoomController.SCROLL_BEHAVIOR_SMOOTH) }
+                    NavBtn(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Scroll left", scale) { s?.panZoomController?.scrollBy(ScreenLength.fromVisualViewportWidth(-0.6), ScreenLength.zero(), PanZoomController.SCROLL_BEHAVIOR_SMOOTH) }
+                    NavBtn(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Scroll right", scale) { s?.panZoomController?.scrollBy(ScreenLength.fromVisualViewportWidth(0.6), ScreenLength.zero(), PanZoomController.SCROLL_BEHAVIOR_SMOOTH) }
                     NavBtn(Icons.Rounded.ZoomIn, "Zoom in", scale) { tab?.let { c.zoom(it, it.entity.zoom + 0.1f) } }
                     NavBtn(Icons.Rounded.ZoomOut, "Zoom out", scale) { tab?.let { c.zoom(it, it.entity.zoom - 0.1f) } }
-                    NavBtn(Icons.Rounded.Mouse, if (mouse) "Pointer off" else "Pointer", scale, active = mouse) { mouse = !mouse }
+                    if (!touch) NavBtn(Icons.Rounded.Mouse, if (mouse) "Pointer off" else "Pointer", scale, active = mouse) { mouse = !mouse }
+                    if (!touch && mouse) NavBtn(Icons.Rounded.PanTool, if (dragLock) "Drag/select off" else "Drag/select", scale, active = dragLock) { dragLock = !dragLock }
                     NavBtn(Icons.Rounded.Keyboard, "Keyboard", scale) {
                         chrome.geckoView?.let { v -> v.requestFocus(); v.context.getSystemService(InputMethodManager::class.java)?.showSoftInput(v, 0) }
                     }
                     NavBtn(Icons.AutoMirrored.Rounded.ArrowBack, "Back", scale) { s?.goBack() }
                     NavBtn(Icons.AutoMirrored.Rounded.ArrowForward, "Forward", scale) { s?.goForward() }
                     NavBtn(Icons.Rounded.Refresh, "Reload", scale) { s?.reload() }
+                    NavBtn(Icons.Rounded.VisibilityOff, "Hide navigator", scale) { hidden = true; mouse = false }
                 }
             }
         }
@@ -360,14 +373,14 @@ private fun NavBtn(icon: ImageVector, label: String, scale: Float, active: Boole
 }
 
 @Composable
-private fun VirtualMouse(chrome: ChromeState, speed: Float) {
+private fun VirtualMouse(chrome: ChromeState, speed: Float, dragLock: Boolean) {
     val view = chrome.geckoView ?: return
     var pos by remember { mutableStateOf(Offset(view.width / 2f, view.height / 3f)) }
     val pzc = { view.session?.panZoomController }
-    fun send(action: Int, buttons: Int, p: Offset, scrollY: Float = 0f) {
+    fun send(action: Int, buttons: Int, p: Offset, scrollY: Float = 0f, scrollX: Float = 0f) {
         val now = SystemClock.uptimeMillis()
         val props = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_MOUSE })
-        val coords = arrayOf(MotionEvent.PointerCoords().apply { x = p.x; y = p.y; pressure = if (buttons != 0) 1f else 0f; size = 1f; if (scrollY != 0f) setAxisValue(MotionEvent.AXIS_VSCROLL, scrollY) })
+        val coords = arrayOf(MotionEvent.PointerCoords().apply { x = p.x; y = p.y; pressure = if (buttons != 0) 1f else 0f; size = 1f; if (scrollY != 0f) setAxisValue(MotionEvent.AXIS_VSCROLL, scrollY); if (scrollX != 0f) setAxisValue(MotionEvent.AXIS_HSCROLL, scrollX) })
         val ev = MotionEvent.obtain(now, now, action, 1, props, coords, 0, buttons, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0)
         when (action) {
             MotionEvent.ACTION_HOVER_MOVE -> pzc()?.onMouseEvent(ev)
@@ -383,16 +396,19 @@ private fun VirtualMouse(chrome: ChromeState, speed: Float) {
         .pointerInput(Unit) {
             detectTapGestures(onTap = { click(MotionEvent.BUTTON_PRIMARY) }, onLongPress = { click(MotionEvent.BUTTON_SECONDARY) }, onDoubleTap = { click(MotionEvent.BUTTON_PRIMARY); click(MotionEvent.BUTTON_PRIMARY) })
         }
-        .pointerInput(Unit) {
+        .pointerInput(dragLock) {
             awaitPointerEventScope {
                 var travel = 0f
+                var holding = false
                 while (true) {
                     val e = awaitPointerEvent()
                     if (e.changes.any { it.pressed && !it.previousPressed }) travel = 0f
+                    if (holding && e.changes.none { it.pressed }) { send(MotionEvent.ACTION_UP, 0, pos); holding = false }
                     val pressed = e.changes.filter { it.pressed }
                     if (pressed.size >= 2) {
                         val dy = pressed.map { it.position.y - it.previousPosition.y }.average().toFloat()
-                        if (dy != 0f) send(MotionEvent.ACTION_SCROLL, 0, pos, scrollY = dy / 40f)
+                        val dx = pressed.map { it.position.x - it.previousPosition.x }.average().toFloat()
+                        if (dy != 0f || dx != 0f) send(MotionEvent.ACTION_SCROLL, 0, pos, scrollY = dy / 40f, scrollX = -dx / 40f)
                         pressed.forEach { it.consume() }
                     } else if (pressed.size == 1) {
                         val ch = pressed[0]
@@ -400,8 +416,10 @@ private fun VirtualMouse(chrome: ChromeState, speed: Float) {
                         travel += d.getDistance()
                         if (travel > 12f) ch.consume() // a drag is not a click
                         if (d != Offset.Zero) {
+                            // Drag/select mode: the button stays pressed while the finger moves (selects text, drags items).
+                            if (dragLock && travel > 12f && !holding) { send(MotionEvent.ACTION_DOWN, MotionEvent.BUTTON_PRIMARY, pos); holding = true }
                             pos = Offset((pos.x + d.x * speed).coerceIn(0f, view.width.toFloat()), (pos.y + d.y * speed).coerceIn(0f, view.height.toFloat()))
-                            send(MotionEvent.ACTION_HOVER_MOVE, 0, pos)
+                            send(if (holding) MotionEvent.ACTION_MOVE else MotionEvent.ACTION_HOVER_MOVE, if (holding) MotionEvent.BUTTON_PRIMARY else 0, pos)
                         }
                     }
                 }
@@ -414,7 +432,7 @@ private fun VirtualMouse(chrome: ChromeState, speed: Float) {
                 Box(Modifier.fillMaxSize().clip(CircleShape).background(MaterialTheme.colorScheme.primary))
             }
         }
-        Text("Pointer mode · drag to move, tap to click, hold to right-click, two fingers to scroll",
+        Text(if (dragLock) "Drag/select · move a finger to select text or drag; lift to let go" else "Pointer mode · drag to move, tap to click, double-tap to double-click, hold to right-click, two fingers to scroll",
             style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Medium,
             modifier = Modifier.align(Alignment.TopCenter).padding(8.dp).clip(RoundedCornerShape(10.dp)).background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 10.dp, vertical = 6.dp))
     }

@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Saved page</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #fff; font-family: system-ui, sans-serif; }
+  #bar { position: fixed; top: 0; left: 0; right: 0; z-index: 2; display: flex; gap: 8px; align-items: center; padding: 8px 12px;
+         background: #1f1b2e; color: #eee; font-size: 13px; box-shadow: 0 1px 6px rgba(0,0,0,.3); }
+  #bar b { color: #b8aaff; white-space: nowrap; }
+  #bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; opacity: .85; }
+  #bar a { color: #b8aaff; text-decoration: none; white-space: nowrap; }
+  iframe { position: absolute; top: 36px; left: 0; width: 100%; height: calc(100% - 36px); border: 0; }
+  #msg { padding: 60px 20px; text-align: center; color: #555; }
+</style>
+</head>
+<body>
+<div id="bar"><b>Offline copy</b><span id="info">Loading…</span><a id="live" href="#" target="_top">Open live</a></div>
+<div id="msg"></div>
+<script src="viewer.js"></script>
+</body>
+</html>

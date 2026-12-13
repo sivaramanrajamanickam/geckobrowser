@@ -15,6 +15,7 @@ import app.geckobrowser.data.SearchEngineEntity
 import app.geckobrowser.data.SettingsStore
 import app.geckobrowser.data.WorkspaceEntity
 import app.geckobrowser.engine.Addons
+import app.geckobrowser.engine.Archiver
 import app.geckobrowser.engine.BlockedEntry
 import app.geckobrowser.engine.Bridge
 import app.geckobrowser.engine.BrowserRequest
@@ -32,6 +33,8 @@ import app.geckobrowser.engine.Vault
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
@@ -71,7 +74,11 @@ class AppGraph(val context: Context) {
         override fun pageConfig(tabId: String, url: String, reply: (JSONObject) -> Unit) {
             scope.launch { reply(buildPageConfig(tabId, url)) }
         }
-        override fun onGmAction(tabId: String, action: String, args: List<String>) = gmAction(action, args)
+        override fun onGmAction(tabId: String, action: String, args: List<String>) = gmAction(tabId, action, args)
+        override fun archivedHtml(id: String, reply: (JSONObject) -> Unit) { scope.launch { reply(archiver.htmlForViewer(id)) } }
+        override fun onScriptError(scriptId: String, error: String) {
+            scope.launch { val n = db.addons().script(scriptId)?.name ?: "A userscript"; toast("$n couldn't be registered: $error") }
+        }
         override fun onBlocked(tabId: String, entries: List<BlockedEntry>) {
             if (tabs.tab(tabId)?.private == true) return
             val byPage = entries.groupBy { tabs.tab(tabId)?.entity?.domain ?: "" }
@@ -83,6 +90,7 @@ class AppGraph(val context: Context) {
         }
     })
     val filters = Filters(context, db, shield)
+    val archiver = Archiver(context, db, settings, snapshots)
     /** Recent blocked requests (for the "view blocked requests" screen). */
     val blockedLog: MutableList<Pair<String, BlockedEntry>> = java.util.Collections.synchronizedList(ArrayList())
 
@@ -91,11 +99,15 @@ class AppGraph(val context: Context) {
         tabs.filters = filters
         tabs.downloads = downloads
         addons.tabs = tabs
+        addons.filesDir = context.filesDir
+        addons.prefsStore = context.getSharedPreferences("addons", Context.MODE_PRIVATE)
+        archiver.tabs = tabs
+        archiver.shield = shield
         bridge.tabs = tabs
         data.tabs = tabs
         data.filters = filters
         engine.runtime.autocompleteStorageDelegate = vault.autocomplete
-        downloads.onExtensionFile = { url -> addons.install(url) }
+        downloads.onExtensionFile = { url -> addons.checkThenInstall(url) }
         addons.openTab = { url -> tabs.newTab(url) }
     }
 
@@ -109,6 +121,7 @@ class AppGraph(val context: Context) {
                     filters.loadCached(settings.current)
                     refreshShieldConfig()
                 }
+                syncUserScripts()
             }
             addons.init()
             tabs.restore()
@@ -134,6 +147,19 @@ class AppGraph(val context: Context) {
         }
         scope.launch { db.workspaces().observe().collect { list -> tabs.isolatedWorkspaces = list.filter { it.isolated }.map { it.id }.toSet() } }
         scheduleMaintenance()
+    }
+
+    private var scriptSync: kotlinx.coroutines.Job? = null
+
+    /** Keeps the engine's registered userscripts in step with the database and settings. */
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
+    private fun syncUserScripts() {
+        scriptSync?.cancel()
+        scriptSync = scope.launch {
+            combine(db.addons().observeScripts(), settings.prefs.map { it.userScriptsEnabled to it.userScriptsInPrivate }.distinctUntilChanged()) { list, p -> list to p }
+                .debounce(300)
+                .collect { (_, p) -> shield.sendUserScripts(addons.scriptBundles(p.second), p.first) }
+        }
     }
 
     private suspend fun ensureDefaults() {
@@ -182,17 +208,22 @@ class AppGraph(val context: Context) {
 
     private suspend fun buildPageConfig(tabId: String, url: String): JSONObject {
         val p = settings.current
-        val t = tabs.tab(tabId)
         val out = JSONObject().put("type", "page").put("devtools", tabId in devtoolsTabs && p.consoleCapture)
         val site = sitePref(UrlTools.host(url))
         site?.zoom?.let { if (it != 1f) out.put("zoom", it.toDouble()) }
-        val scripts = if (p.userScriptsEnabled && t?.private != true) addons.scriptsFor(url) else org.json.JSONArray()
-        out.put("scripts", scripts)
         return out
     }
 
-    private fun gmAction(action: String, args: List<String>) {
+    private fun gmAction(tabId: String, action: String, args: List<String>) {
+        val private = tabs.tab(tabId)?.private == true
         when (action) {
+            "download" -> args.firstOrNull()?.let { u ->
+                if (u.startsWith("https://") || u.startsWith("http://")) {
+                    val name = args.getOrNull(1)?.takeIf { it.isNotBlank() }?.substringAfterLast('/') ?: (u.substringBefore("?").substringAfterLast("/").ifBlank { "download" })
+                    downloads.begin(u, name, null, -1, null, tabId, private, tabs.tab(tabId)?.entity?.url)
+                    toast("A userscript started downloading $name")
+                }
+            }
             "openInTab" -> args.firstOrNull()?.let { u -> if (u.startsWith("http")) tabs.newTab(u, background = true) }
             "clipboard" -> args.firstOrNull()?.let { context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Userscript", it)) }
             "notification" -> notify(args.getOrNull(0)?.ifBlank { "Userscript" } ?: "Userscript", args.getOrNull(1) ?: "")

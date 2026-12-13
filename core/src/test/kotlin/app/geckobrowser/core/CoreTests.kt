@@ -80,6 +80,31 @@ class TabPolicyTest {
         assertEquals(listOf("old"), a.map { it.tabId })
     }
 
+    @Test fun prioritiesChangeTiming() {
+        val now = 100_000_000_000L
+        val s = LifecycleSettings(suspendAfterMin = 60, maxLiveTabs = 10)
+        val tabs = listOf(
+            tab("crit", TabState.LIVE, 9999, now) { it.copy(priority = TabPriority.CRITICAL) },
+            tab("high", TabState.LIVE, 90, now) { it.copy(priority = TabPriority.HIGH) },
+            tab("low", TabState.LIVE, 25, now) { it.copy(priority = TabPriority.LOW) },
+            tab("norm", TabState.LIVE, 61, now),
+        )
+        assertEquals(setOf("low", "norm"), TabPolicy.decide(tabs, s, now).map { it.tabId }.toSet())
+        // Under pressure the low-priority tab is chosen before an older normal one; critical stays.
+        val p = TabPolicy.decide(listOf(tab("crit", TabState.LIVE, 50, now) { it.copy(priority = TabPriority.CRITICAL) },
+            tab("old", TabState.LIVE, 40, now), tab("low", TabState.LIVE, 15, now) { it.copy(priority = TabPriority.LOW) }),
+            LifecycleSettings(suspendAfterMin = 600, maxLiveTabs = 2), now)
+        assertEquals(listOf("low"), p.map { it.tabId })
+    }
+
+    @Test fun lowBatterySleepsEarlier() {
+        val now = 100_000_000_000L
+        val s = LifecycleSettings(suspendAfterMin = 60, maxLiveTabs = 10)
+        val tabs = listOf(tab("a", TabState.LIVE, 35, now))
+        assertTrue(TabPolicy.decide(tabs, s, now).isEmpty())
+        assertEquals(listOf("a"), TabPolicy.decide(tabs, s, now, batteryLow = true).map { it.tabId })
+    }
+
     @Test fun privateTabsNeverArchived() {
         val now = 100_000_000_000L
         val a = TabPolicy.decide(listOf(tab("p", TabState.SUSPENDED, 99999, now) { it.copy(isPrivate = true) }), LifecycleSettings(), now)
@@ -282,5 +307,56 @@ class MarketTest {
     }
     @Test fun githubShortcut() {
         assertEquals("https://raw.githubusercontent.com/me/addons/main/market/catalog.json", Market.catalogUrlFrom("github.com/me/addons"))
+    }
+
+    @Test fun userscriptRequireResourceConnect() {
+        val src = """
+            // ==UserScript==
+            // @name Lib user
+            // @match https://example.com/*
+            // @require https://cdn.example.org/lib.js#sha256=${"a".repeat(64)}
+            // @resource logo https://cdn.example.org/logo.png
+            // @connect api.example.org
+            // @grant GM_getResourceURL
+            // @grant GM_cookie
+            // ==/UserScript==
+        """.trimIndent()
+        val m = UserScripts.parse(src)
+        assertEquals(listOf("https://cdn.example.org/lib.js#sha256=" + "a".repeat(64)), m.requires)
+        assertEquals("https://cdn.example.org/logo.png", m.resources["logo"])
+        assertEquals(listOf("api.example.org"), m.connect)
+        assertEquals(listOf("GM_cookie"), UserScripts.unsupportedGrants(m))
+        val (u, h) = UserScripts.integrity(m.requires[0])
+        assertEquals("https://cdn.example.org/lib.js", u)
+        assertEquals("a".repeat(64), h)
+        assertEquals(null, UserScripts.integrity("https://x/y.js").second)
+    }
+
+    @Test fun extensionCompatibility() {
+        val ok = ExtensionCompat.check(listOf("storage", "tabs", "<all_urls>"), 2, listOf("background"), true)
+        assertEquals(ExtensionCompat.Level.SUPPORTED, ok.verdict)
+        val partial = ExtensionCompat.check(listOf("storage", "bookmarks"), 2, emptyList(), true)
+        assertEquals(ExtensionCompat.Level.PARTIAL, partial.verdict)
+        val bad = ExtensionCompat.check(listOf("nativeMessaging"), 2, emptyList(), true)
+        assertEquals(ExtensionCompat.Level.UNSUPPORTED, bad.verdict)
+        assertTrue(ExtensionCompat.isChromePackage("https://x/a.crx", ByteArray(0)))
+        assertTrue(ExtensionCompat.isChromePackage("https://x/a", "Cr24xxxx".toByteArray()))
+        assertFalse(ExtensionCompat.isChromePackage("https://x/a.xpi", "PK\u0003\u0004".toByteArray()))
+    }
+
+    @Test fun passwordCsvRoundTrip() {
+        val rows = listOf(PasswordCsv.Row("Mail", "https://mail.example.com/", "me@x.com", "p,a\"ss", "line1\nline2"))
+        val text = PasswordCsv.write(rows)
+        assertEquals(rows, PasswordCsv.parse(text))
+        val ff = "\"url\",\"username\",\"password\",\"httpRealm\"\n\"https://a.com\",\"u\",\"p\",\"\"\n"
+        val r = PasswordCsv.parse(ff).single()
+        assertEquals("a.com", r.title); assertEquals("u", r.username); assertEquals("p", r.password)
+    }
+
+    @Test fun recoveryKeyFormat() {
+        val k = RecoveryKey.generate()
+        assertEquals(39, k.length)
+        assertEquals(k, RecoveryKey.normalize(k.lowercase().replace("-", " ")))
+        assertNull(RecoveryKey.normalize("abc"))
     }
 }

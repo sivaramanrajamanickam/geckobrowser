@@ -29,6 +29,17 @@ data class LifecycleSettings(
     val protectedGroupIds: Set<String> = emptySet(),
 )
 
+/**
+ * Per-tab priority chosen by the person. It changes *when* a tab is put to sleep; it cannot reserve RAM or CPU
+ * for a tab (GeckoView shares content processes between tabs, so no such control exists).
+ */
+enum class TabPriority(val label: String, val timeFactor: Double) {
+    CRITICAL("Critical: never put to sleep automatically", Double.POSITIVE_INFINITY),
+    HIGH("High: sleeps much later", 3.0),
+    NORMAL("Normal", 1.0),
+    LOW("Low: sleeps early", 0.33),
+}
+
 /** What the lifecycle engine knows about one tab at decision time. */
 data class TabFacts(
     val id: String,
@@ -45,6 +56,7 @@ data class TabFacts(
     val hasUnsavedForm: Boolean,
     val isLoading: Boolean,
     val deepStored: Boolean = false,
+    val priority: TabPriority = TabPriority.NORMAL,
 )
 
 sealed class TabAction {
@@ -72,12 +84,19 @@ object TabPolicy {
         t.activeDownload -> "downloading"
         t.hasUnsavedForm -> "unsaved form"
         t.isLoading -> "loading"
+        t.priority == TabPriority.CRITICAL -> "critical priority"
         else -> null
     }
 
-    fun decide(tabs: List<TabFacts>, s: LifecycleSettings, now: Long, memoryPressure: Boolean = false): List<TabAction> {
+    /**
+     * @param batteryLow battery saver on or battery under the threshold: tabs sleep twice as early and one
+     *        fewer tab may stay live.
+     */
+    fun decide(tabs: List<TabFacts>, s: LifecycleSettings, now: Long, memoryPressure: Boolean = false, batteryLow: Boolean = false): List<TabAction> {
         val actions = mutableListOf<TabAction>()
         val min = 60_000L
+        val battery = if (batteryLow) 0.5 else 1.0
+        fun limitFor(t: TabFacts, baseMin: Int): Double = baseMin * min * t.priority.timeFactor * battery
         val liveTabs = tabs.filter { it.state == TabState.LIVE }
 
         for (t in tabs) {
@@ -85,10 +104,10 @@ object TabPolicy {
             if (isShielded(t, s) != null) continue
             val idle = now - t.lastAccessedAt
             when (t.state) {
-                TabState.LIVE -> if (s.autoSuspend && idle >= s.suspendAfterMin * min) {
+                TabState.LIVE -> if (s.autoSuspend && idle >= limitFor(t, s.suspendAfterMin)) {
                     actions += TabAction.Suspend(t.id, "idle ${idle / min} min")
                 }
-                TabState.SUSPENDED -> if (s.autoArchive && idle >= s.archiveAfterMin * min) {
+                TabState.SUSPENDED -> if (s.autoArchive && idle >= limitFor(t, s.archiveAfterMin)) {
                     actions += TabAction.Archive(t.id, "idle ${idle / min / 60} h")
                 }
                 TabState.ARCHIVED -> if (!t.deepStored && idle >= s.deepStorageAfterDays * 24L * 60 * min) {
@@ -100,14 +119,15 @@ object TabPolicy {
         // Too many live tabs (or Android says memory is low): suspend the least recently used eligible ones.
         val alreadySuspending = actions.filterIsInstance<TabAction.Suspend>().map { it.tabId }.toSet()
         val stillLive = liveTabs.filter { it.id !in alreadySuspending }
-        val limit = if (memoryPressure) 1 else s.maxLiveTabs
+        val limit = if (memoryPressure) 1 else if (batteryLow) (s.maxLiveTabs - 1).coerceAtLeast(1) else s.maxLiveTabs
         var excess = stillLive.size - limit
         if (excess > 0) {
             val candidates = stillLive
                 .filter { !it.isPrivate || memoryPressure }
                 .filter { isShielded(it, s) == null }
                 .filter { memoryPressure || now - it.lastAccessedAt >= s.eligibleAfterMin * min || stillLive.size > limit + 1 }
-                .sortedBy { it.lastAccessedAt }
+                // Low-priority tabs go first, then the least recently used.
+                .sortedWith(compareByDescending<TabFacts> { it.priority.ordinal }.thenBy { it.lastAccessedAt })
             for (c in candidates) {
                 if (excess <= 0) break
                 actions += TabAction.Suspend(c.id, if (memoryPressure) "low memory" else "over live-tab limit")

@@ -1,9 +1,13 @@
 {
   "manifest_version": 2,
   "name": "Gecko Browser Shield",
-  "description": "Built-in helper: request filtering, cosmetic filtering, userscripts and developer tools.",
-  "version": "1.0.0",
-  "browser_specific_settings": { "gecko": { "id": "shield@geckobrowser.app" } },
+  "description": "Built-in helper: request filtering, cosmetic filtering, userscripts, page archiving and developer tools.",
+  "version": "1.1.0",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "shield@geckobrowser.app"
+    }
+  },
   "permissions": [
     "nativeMessaging",
     "nativeMessagingFromContent",
@@ -12,13 +16,22 @@
     "webRequestBlocking",
     "tabs",
     "storage",
+    "webNavigation",
     "<all_urls>"
   ],
-  "background": { "scripts": ["background.js"] },
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_start",
       "all_frames": true
     }

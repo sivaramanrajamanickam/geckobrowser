@@ -113,6 +113,9 @@ class ChromeState {
     var menuOpen by mutableStateOf(false)
     var siteInfoOpen by mutableStateOf(false)
     var findOpen by mutableStateOf(false)
+    var saveSheetOpen by mutableStateOf(false)
+    var prioritySheetOpen by mutableStateOf(false)
+    var scriptsSheetOpen by mutableStateOf(false)
     var immersive by mutableStateOf(false)
     var geckoView: GeckoView? = null
 }
@@ -172,6 +175,9 @@ fun BrowserScreen(nav: Navigator, chrome: ChromeState) {
             if (chrome.immersive) ImmersiveExit { chrome.immersive = false }
             if (chrome.menuOpen) MainMenu(chrome, nav, tab) { chrome.menuOpen = false }
             if (chrome.siteInfoOpen && tab != null) SiteInfoSheet(tab, nav) { chrome.siteInfoOpen = false }
+            if (chrome.saveSheetOpen && tab != null) SaveOfflineSheet(tab, nav) { chrome.saveSheetOpen = false }
+            if (chrome.prioritySheetOpen && tab != null) TabPrioritySheet(tab) { chrome.prioritySheetOpen = false }
+            if (chrome.scriptsSheetOpen && tab != null) ScriptCommandsSheet(tab, nav) { chrome.scriptsSheetOpen = false }
         }
     }
     LaunchedEffect(chrome.editing) {

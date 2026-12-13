@@ -31,6 +31,21 @@ class Engine(context: Context, prefs: Prefs) {
             .webManifest(true)
             .build()
         runtime = GeckoRuntime.create(context, settings)
+        applyPrivacy(prefs)
+    }
+
+    /** DNS-over-HTTPS and fingerprinting protection (both changeable at run time). */
+    private fun applyPrivacy(p: Prefs) {
+        val s = runtime.settings
+        runCatching {
+            s.setTrustedRecursiveResolverMode(when (p.dohMode) { "first" -> GeckoRuntimeSettings.TRR_MODE_FIRST; "only" -> GeckoRuntimeSettings.TRR_MODE_ONLY; else -> GeckoRuntimeSettings.TRR_MODE_OFF })
+            if (p.dohMode != "off" && p.dohUri.startsWith("https://")) s.setTrustedRecursiveResolverUri(p.dohUri)
+        }
+        runCatching {
+            s.setBaselineFingerprintingProtection(true)
+            s.setFingerprintingProtection(p.fingerprintProtection)
+            s.setFingerprintingProtectionPrivateBrowsing(p.fingerprintProtectionPrivate || p.fingerprintProtection)
+        }
     }
 
     /** Live-apply settings that the engine supports changing without restart. */
@@ -44,6 +59,7 @@ class Engine(context: Context, prefs: Prefs) {
             s.setPreferredColorScheme(colorScheme(p))
             s.setFontSizeFactor(p.fontScale)
             s.setAboutConfigEnabled(p.developerMode)
+            applyPrivacy(p)
             val cb = s.contentBlocking
             cb.setAntiTracking(antiTracking(p))
             cb.setCookieBehavior(cookieBehavior(p))

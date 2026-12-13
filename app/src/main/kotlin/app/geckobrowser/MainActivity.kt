@@ -59,6 +59,7 @@ class MainActivity : FragmentActivity() {
             "app.geckobrowser.NEW_TAB" -> { controller.nav.home(); g.tabs.newTab(HOME_URL); controller.chrome.editing = true }
             "app.geckobrowser.PRIVATE_TAB" -> { controller.nav.home(); g.tabs.newTab(HOME_URL, private = true) }
             "app.geckobrowser.ARCHIVE" -> controller.nav.go(Screen.Archive)
+            "app.geckobrowser.DOWNLOADS" -> controller.nav.go(Screen.Downloads)
             else -> if (cold && g.settings.current.startup == "home") g.tabs.newTab(HOME_URL)
         }
     }

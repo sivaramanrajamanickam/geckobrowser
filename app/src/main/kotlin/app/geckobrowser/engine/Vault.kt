@@ -13,6 +13,8 @@ import app.geckobrowser.core.KdfParams
 import app.geckobrowser.core.SealedBox
 import app.geckobrowser.core.UrlTools
 import app.geckobrowser.core.VaultCrypto
+import app.geckobrowser.core.RecoveryKey
+import app.geckobrowser.core.PasswordCsv
 import app.geckobrowser.data.BrowserDb
 import app.geckobrowser.data.SettingsStore
 import app.geckobrowser.data.VaultEntryEntity
@@ -89,20 +91,111 @@ class Vault(private val context: Context, private val db: BrowserDb, private val
         touch()
     }
 
-    /** Returns false when the master password is wrong. */
+    /** Returns false when the master password is wrong or the vault is temporarily locked out (see [lockoutRemainingMs]). */
     suspend fun unlock(master: CharArray): Boolean = withContext(Dispatchers.Default) {
         val meta = db.vault().meta() ?: return@withContext false
+        if (System.currentTimeMillis() < meta.lockedUntil) { master.fill(' '); return@withContext false }
         val params = json.decodeFromString(KdfParams.serializer(), meta.kdfJson)
         val kek = VaultCrypto.deriveKey(master, VaultCrypto.decodeB64(meta.salt), params)
         master.fill(' ')
         try {
             dataKey = VaultCrypto.decrypt(kek, VaultCrypto.decodeB64(meta.wrappedKey), AAD)
+            if (meta.failedAttempts != 0 || meta.lockedUntil != 0L) db.vault().putMeta(meta.copy(failedAttempts = 0, lockedUntil = 0))
             loadItems()
             state.value = State.UNLOCKED
             touch()
             true
-        } catch (_: Exception) { false } finally { kek.fill(0) }
+        } catch (_: Exception) { recordFailure(); false } finally { kek.fill(0) }
     }
+
+    /**
+     * Brute-force protection: after 5 wrong attempts the vault waits 30 seconds, doubling each time up to
+     * 15 minutes. It never wipes or resets the vault.
+     */
+    private suspend fun recordFailure() {
+        val m = db.vault().meta() ?: return
+        val n = m.failedAttempts + 1
+        val wait = if (n < 5) 0L else minOf(15 * 60_000L, 30_000L shl minOf(n - 5, 10))
+        db.vault().putMeta(m.copy(failedAttempts = n, lockedUntil = if (wait > 0) System.currentTimeMillis() + wait else 0))
+    }
+
+    suspend fun lockoutRemainingMs(): Long = (db.vault().meta()?.lockedUntil ?: 0L).minus(System.currentTimeMillis()).coerceAtLeast(0)
+    suspend fun failedAttempts(): Int = db.vault().meta()?.failedAttempts ?: 0
+
+    // ---------------- offline recovery key ----------------
+
+    suspend fun hasRecoveryKey(): Boolean = db.vault().meta()?.recoveryWrappedKey != null
+
+    /**
+     * Creates (or replaces) the offline recovery key. The key is returned once to be shown to the person;
+     * only a copy of the data key encrypted with it (Argon2id + AES-GCM) is stored. Never uploaded.
+     */
+    suspend fun createRecoveryKey(): String = withContext(Dispatchers.Default) {
+        val k = dataKey ?: error("Unlock the vault first")
+        val key = RecoveryKey.generate()
+        val salt = VaultCrypto.randomBytes(16)
+        val kek = VaultCrypto.deriveKey(key.toCharArray(), salt, KdfParams())
+        val meta = db.vault().meta()!!
+        db.vault().putMeta(meta.copy(recoverySalt = VaultCrypto.encodeB64(salt), recoveryWrappedKey = VaultCrypto.encodeB64(VaultCrypto.encrypt(kek, k, RECOVERY_AAD))))
+        kek.fill(0)
+        key
+    }
+
+    suspend fun removeRecoveryKey() {
+        val meta = db.vault().meta() ?: return
+        db.vault().putMeta(meta.copy(recoverySalt = null, recoveryWrappedKey = null))
+    }
+
+    /** Opens the vault with the recovery key and sets a new master password. Same lockout rules as the password. */
+    suspend fun recover(recoveryKey: String, newMaster: CharArray): Boolean = withContext(Dispatchers.Default) {
+        val meta = db.vault().meta() ?: return@withContext false
+        if (System.currentTimeMillis() < meta.lockedUntil) return@withContext false
+        val norm = RecoveryKey.normalize(recoveryKey) ?: run { recordFailure(); return@withContext false }
+        val salt = meta.recoverySalt ?: return@withContext false
+        val wrapped = meta.recoveryWrappedKey ?: return@withContext false
+        val kek = VaultCrypto.deriveKey(norm.toCharArray(), VaultCrypto.decodeB64(salt), KdfParams())
+        val key = try { VaultCrypto.decrypt(kek, VaultCrypto.decodeB64(wrapped), RECOVERY_AAD) } catch (_: Exception) { null } finally { kek.fill(0) }
+        if (key == null) { recordFailure(); return@withContext false }
+        val newSalt = VaultCrypto.randomBytes(16)
+        val params = KdfParams()
+        val mk = VaultCrypto.deriveKey(newMaster, newSalt, params)
+        newMaster.fill(' ')
+        db.vault().putMeta(meta.copy(salt = VaultCrypto.encodeB64(newSalt), kdfJson = json.encodeToString(KdfParams.serializer(), params),
+            wrappedKey = VaultCrypto.encodeB64(VaultCrypto.encrypt(mk, key, AAD)), failedAttempts = 0, lockedUntil = 0))
+        mk.fill(0)
+        dataKey = key
+        loadItems()
+        state.value = State.UNLOCKED
+        touch()
+        true
+    }
+
+    // ---------------- CSV (unencrypted) ----------------
+
+    /** Plain-text CSV of every login. The UI makes the person type a confirmation first. */
+    fun exportCsv(): String {
+        check(state.value == State.UNLOCKED) { "Unlock the vault first" }
+        touch()
+        return PasswordCsv.write(items.value.filter { it.kind == "login" }.map { PasswordCsv.Row(it.title, it.origin, it.username, it.password, it.notes) })
+    }
+
+    /** Imports a CSV from Chrome, Firefox, Bitwarden and similar. Exact duplicates are skipped. */
+    suspend fun importCsv(text: String): Int {
+        check(state.value == State.UNLOCKED) { "Unlock the vault first" }
+        val existing = items.value.map { UrlTools.host(it.origin) + "|" + it.username + "|" + it.password }.toHashSet()
+        var n = 0
+        PasswordCsv.parse(text).forEach { r ->
+            val origin = if (r.url.startsWith("http")) r.url else if (r.url.isNotBlank()) "https://${r.url}" else ""
+            if (existing.add(UrlTools.host(origin) + "|" + r.username + "|" + r.password)) {
+                save(VaultItem(title = r.title, origin = origin, username = r.username, password = r.password, notes = r.notes)); n++
+            }
+        }
+        return n
+    }
+
+    /** Logins saved twice for the same site and username. */
+    fun duplicates(): Set<String> =
+        items.value.filter { it.kind == "login" }.groupBy { it.domain + "|" + it.username }.filter { it.value.size > 1 }.values.flatten().map { it.id }.toSet()
 
     fun lock() {
         dataKey?.fill(0)
@@ -291,5 +384,8 @@ class Vault(private val context: Context, private val db: BrowserDb, private val
         }
     }
 
-    companion object { private val AAD = "vault-key".toByteArray() }
+    companion object {
+        private val AAD = "vault-key".toByteArray()
+        private val RECOVERY_AAD = "vault-recovery".toByteArray()
+    }
 }

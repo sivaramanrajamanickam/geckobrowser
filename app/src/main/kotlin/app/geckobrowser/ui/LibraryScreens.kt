@@ -131,7 +131,9 @@ fun ArchiveScreen(c: AppController) {
         }.getOrDefault(emptyList())
     }
     val results = (byTitle.map { it to null as String? } + textHits.filter { h -> byTitle.none { it.id == h.first.id } })
-    Page("Tab archive", { c.nav.back() }, subtitle = "${byTitle.size} saved pages · search titles, links and page text") {
+    Page("Tab archive", { c.nav.back() }, subtitle = "${byTitle.size} saved pages · search titles, links and page text", actions = {
+        TextButton(onClick = { c.nav.go(Screen.SavedCopies) }) { Text("Saved copies") }
+    }) {
         SearchField(q, "Search your archive") { q = it }
         Row(Modifier.padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(fullText, { fullText = !fullText }, label = { Text("Search page text") })
@@ -298,7 +300,14 @@ fun HistoryScreen(c: AppController) {
 fun DownloadsScreen(c: AppController) {
     val g = LocalContext.current.graph
     val list by g.db.downloads().observe().collectAsState(initial = emptyList())
+    val prefs by g.settings.prefs.collectAsState()
+    var note by remember { mutableStateOf<String?>(null) }
     Page("Downloads", { c.nav.back() }, actions = { TextButton(onClick = { g.scope.launch { g.db.downloads().clearFinished() } }) { Text("Clear list") } }) {
+        Box(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+            Segmented(listOf("Wi-Fi and mobile data", "Wi-Fi only"), if (prefs.downloadNetwork == "wifi") 1 else 0) { i ->
+                g.scope.launch { g.settings.update { it.copy(downloadNetwork = if (i == 1) "wifi" else "any") } }
+            }
+        }
         if (list.isEmpty()) EmptyState(Icons.Rounded.Download, "No downloads", "Files you download are saved to Downloads/GeckoBrowser.", Modifier.fillMaxSize())
         LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
             items(list, key = { it.id }) { d ->
@@ -309,16 +318,25 @@ fun DownloadsScreen(c: AppController) {
                         Column(Modifier.weight(1f).clickable(enabled = d.status == "DONE") { g.downloads.openFile(d.destUri) }) {
                             Text(d.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                             val size = if (d.totalBytes > 0) "${StoragePlanner.human(d.doneBytes)} of ${StoragePlanner.human(d.totalBytes)}" else StoragePlanner.human(d.doneBytes)
-                            Text(when (d.status) { "DONE" -> "Done · ${StoragePlanner.human(d.doneBytes)}"; "FAILED" -> "Failed" + (d.error?.let { ": $it" } ?: ""); "PAUSED" -> "Paused · $size"; "CANCELLED" -> "Cancelled"; else -> size },
+                            Text(when (d.status) {
+                                "DONE" -> "Done · ${StoragePlanner.human(d.doneBytes)}"; "FAILED" -> "Failed" + (d.error?.let { ": $it" } ?: ""); "PAUSED" -> "Paused · $size"; "CANCELLED" -> "Cancelled"
+                                "QUEUED" -> when (d.waitingFor) { "wifi" -> "Waiting for Wi-Fi · $size"; "network" -> "Waiting for a connection · $size"; else -> (d.error ?: "Queued") + " · $size" }
+                                else -> size + (if (d.rangeSupport == 1) " · can resume" else if (d.rangeSupport == 0) " · can't resume" else "")
+                            },
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         when (d.status) {
-                            "RUNNING", "QUEUED" -> { IconButton(onClick = { g.downloads.pause(d.id) }) { Icon(Icons.Rounded.Pause, "Pause") }; IconButton(onClick = { g.downloads.cancel(d.id) }) { Icon(Icons.Rounded.Close, "Cancel") } }
+                            "RUNNING", "QUEUED" -> {
+                                IconButton(onClick = { g.downloads.pauseNote(d)?.takeIf { d.status == "RUNNING" }?.let { note = it }; g.downloads.pause(d.id) }) { Icon(Icons.Rounded.Pause, "Pause") }
+                                IconButton(onClick = { g.downloads.cancel(d.id) }) { Icon(Icons.Rounded.Close, "Cancel") }
+                            }
                             "PAUSED" -> { IconButton(onClick = { g.downloads.resume(d.id) }) { Icon(Icons.Rounded.PlayArrow, "Resume") }; IconButton(onClick = { g.downloads.cancel(d.id) }) { Icon(Icons.Rounded.Close, "Cancel") } }
                             "FAILED" -> IconButton(onClick = { g.downloads.retry(d.id) }) { Icon(Icons.Rounded.Refresh, "Retry") }
                             else -> IconButton(onClick = { g.scope.launch { g.db.downloads().delete(d.id) } }) { Icon(Icons.Rounded.Close, "Remove from list") }
                         }
                     }
+                    if (d.status == "QUEUED" && d.waitingFor == "wifi") TextButton(onClick = { g.downloads.startNowOnMobileData(d.id) }) { Text("Download now with mobile data") }
+                    if (d.status == "DONE") TextButton(onClick = { g.scope.launch { note = g.downloads.verify(d.id) } }) { Text("Check file") }
                     if (d.status == "RUNNING" || d.status == "PAUSED") {
                         Spacer(Modifier.height(8.dp))
                         if (d.totalBytes > 0) LinearProgressIndicator(progress = { d.doneBytes.toFloat() / d.totalBytes }, modifier = Modifier.fillMaxWidth())
@@ -328,9 +346,11 @@ fun DownloadsScreen(c: AppController) {
             }
         }
     }
+    note?.let { n -> AlertDialog(onDismissRequest = { note = null }, text = { Text(n) }, confirmButton = { TextButton(onClick = { note = null }) { Text("OK") } }) }
 }
 
 // ---------------------------------------------------------------------------------------- Recently closed
+
 
 @Composable
 fun RecentlyClosedScreen(c: AppController) {
@@ -350,45 +370,6 @@ fun RecentlyClosedScreen(c: AppController) {
                     Icon(Icons.Rounded.Restore, "Reopen")
                 }
             }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------------------- Offline copy (PDF snapshot viewer)
-
-@Composable
-fun OfflineCopyScreen(c: AppController, id: String) {
-    val g = LocalContext.current.graph
-    var title by remember { mutableStateOf("Offline copy") }
-    var url by remember { mutableStateOf("") }
-    var pages by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
-    var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(id) {
-        val s = g.db.snapshots().get(id)
-        if (s == null || s.path == null) { error = "This offline copy no longer exists."; return@LaunchedEffect }
-        title = s.title; url = s.url
-        val f = File(s.path)
-        pages = withContext(Dispatchers.IO) {
-            runCatching {
-                if (s.kind == "pdf") ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                    PdfRenderer(pfd).use { r ->
-                        (0 until minOf(r.pageCount, 60)).map { i ->
-                            r.openPage(i).use { p ->
-                                val w = 1080; val h = (w.toFloat() * p.height / p.width).toInt()
-                                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { b -> b.eraseColor(android.graphics.Color.WHITE); p.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY) }
-                            }
-                        }
-                    }
-                } else listOfNotNull(android.graphics.BitmapFactory.decodeFile(f.path))
-            }.getOrElse { error = "Couldn't open: ${it.message}"; emptyList() }
-        }
-    }
-    Page(title, { c.nav.back() }, subtitle = "Saved copy · works offline", actions = {
-        if (url.isNotEmpty()) TextButton(onClick = { g.tabs.newTab(url); c.nav.home() }) { Text("Open live") }
-    }) {
-        if (error != null) EmptyState(Icons.Rounded.Warning, "Not available", error!!, Modifier.fillMaxSize())
-        LazyColumn(Modifier.fillMaxSize().background(Color(0xFF2B2D31)), contentPadding = PaddingValues(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(pages) { b -> Image(b.asImageBitmap(), null, Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth) }
         }
     }
 }

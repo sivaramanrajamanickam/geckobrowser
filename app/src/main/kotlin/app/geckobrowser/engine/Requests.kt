@@ -29,5 +29,11 @@ sealed class BrowserRequest {
     ) : BrowserRequest()
     class ExtensionPopup(val extension: WebExtension, val session: GeckoSession) : BrowserRequest()
     class DangerousDownload(val fileName: String, val proceed: () -> Unit) : BrowserRequest()
+    /** Pre-install compatibility report for an extension package. */
+    class ExtensionCheck(val name: String, val report: app.geckobrowser.core.ExtensionCompat.Report, val install: (() -> Unit)?) : BrowserRequest()
+    /** A userscript wants to download extra code or files; ask before fetching anything. */
+    class ScriptRemoteFiles(val name: String, val urls: List<String>, val confirm: () -> Unit) : BrowserRequest()
+    /** A page with typed-in text is about to be put to sleep, archived or closed. */
+    class UnsavedForm(override val tabId: String, val action: String, val proceed: () -> Unit) : BrowserRequest()
     class SaveAs(val fileName: String, val mime: String, val onUri: (android.net.Uri?) -> Unit) : BrowserRequest()
 }

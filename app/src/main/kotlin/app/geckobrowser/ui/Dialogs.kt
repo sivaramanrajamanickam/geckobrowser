@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -125,7 +126,50 @@ fun RequestHost(c: AppController) {
         is BrowserRequest.DangerousDownload -> ConfirmDialog("Download ${r.fileName}?", "Files like this can install apps or run code on your phone. Only continue if you trust where it came from.", "Download anyway", onDismiss = done) { r.proceed() }
         is BrowserRequest.SaveAs -> SaveAsLauncher(r, done)
         is BrowserRequest.Toast -> LaunchedEffect(r) { done() }
+        is BrowserRequest.ExtensionCheck -> ExtensionCheckDialog(r, done)
+        is BrowserRequest.ScriptRemoteFiles -> AlertDialog(onDismissRequest = done,
+            icon = { Icon(Icons.Rounded.Warning, null, tint = StateColors.warning) },
+            title = { Text("${r.name} downloads extra files") },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    Text("This script loads code or files from these addresses. They are downloaded once, checked, stored on this phone and run together with the script. Only continue if you trust them.",
+                        style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(10.dp))
+                    r.urls.forEach { u -> Text("• " + u.substringBefore('#'), style = MaterialTheme.typography.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { done(); r.confirm() }) { Text("Download and install") } },
+            dismissButton = { TextButton(onClick = done) { Text("Cancel") } })
+        is BrowserRequest.UnsavedForm -> ConfirmDialog("You typed something on this page", "If you ${r.action}, what you typed may be lost.", "Continue", onDismiss = done) { r.proceed() }
     }
+}
+
+@Composable
+private fun ExtensionCheckDialog(r: BrowserRequest.ExtensionCheck, done: () -> Unit) {
+    val L = app.geckobrowser.core.ExtensionCompat.Level
+    AlertDialog(onDismissRequest = done,
+        title = { Text(r.name) },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                Text(r.report.summary, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(10.dp))
+                r.report.items.forEach { i ->
+                    val (label, color) = when (i.level) {
+                        L.SUPPORTED -> "Works" to StateColors.live; L.PARTIAL -> "Partly" to StateColors.warning
+                        L.UNSUPPORTED -> "Doesn't work" to StateColors.danger; L.UNKNOWN -> "Unknown" to MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Row(Modifier.padding(vertical = 3.dp)) {
+                        Text(label, color = color, style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(84.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(i.name, style = MaterialTheme.typography.bodySmall)
+                            if (i.note != "Supported") Text(i.note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { if (r.install != null) TextButton(onClick = { done(); r.install.invoke() }) { Text("Continue") } },
+        dismissButton = { TextButton(onClick = done) { Text(if (r.install != null) "Cancel" else "Close") } })
 }
 
 @Composable

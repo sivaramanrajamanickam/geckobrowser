@@ -16,6 +16,8 @@ import java.util.WeakHashMap
 data class ConsoleLine(val level: String, val text: String, val at: Long)
 data class NetEntry(val url: String, val type: String, val method: String, val status: String, val at: Long)
 data class BlockedEntry(val host: String, val category: Int, val url: String)
+/** A userscript menu command (GM_registerMenuCommand), shown in the browser menu for that tab. */
+data class ScriptMenuItem(val id: String, val caption: String, val scriptId: String, val script: String)
 
 /** What the Shield needs from the rest of the browser. */
 interface ShieldHost {
@@ -23,6 +25,9 @@ interface ShieldHost {
     fun pageConfig(tabId: String, url: String, reply: (JSONObject) -> Unit)
     fun onGmAction(tabId: String, action: String, args: List<String>)
     fun onBlocked(tabId: String, entries: List<BlockedEntry>)
+    /** A saved full-page copy for the archive viewer: {html, title, url, savedAt} or {error}. */
+    fun archivedHtml(id: String, reply: (JSONObject) -> Unit)
+    fun onScriptError(scriptId: String, error: String)
 }
 
 /**
@@ -44,6 +49,12 @@ class Shield(private val runtime: GeckoRuntime, private val host: ShieldHost) {
     private val consoleByTab = HashMap<String, MutableStateFlow<List<ConsoleLine>>>()
     private val netByTab = HashMap<String, MutableStateFlow<List<NetEntry>>>()
     val blockedByTab = MutableStateFlow<Map<String, Int>>(emptyMap())
+    /** Userscript menu commands per tab. */
+    val menusByTab = MutableStateFlow<Map<String, List<ScriptMenuItem>>>(emptyMap())
+
+    /** moz-extension:// address of the offline viewer for a saved full-page copy. */
+    fun viewerUrl(snapshotId: String): String? = ext?.metaData?.baseUrl?.let { it.trimEnd('/') + "/viewer.html?id=" + java.net.URLEncoder.encode(snapshotId, "UTF-8") }
+    fun isViewerUrl(url: String): Boolean = ext?.metaData?.baseUrl?.let { url.startsWith(it.trimEnd('/') + "/viewer.html") } == true
 
     fun install(onReady: () -> Unit) {
         runtime.webExtensionController.ensureBuiltIn("resource://android/assets/shield/", "shield@geckobrowser.app").accept({ e ->
@@ -92,9 +103,16 @@ class Shield(private val runtime: GeckoRuntime, private val host: ShieldHost) {
     private fun toBackground(msg: JSONObject) {
         val p = bgPort
         if (p == null) {
-            // Only the latest message of each type matters (rules, config).
-            queuedForBg.removeAll { it.optString("type") == msg.optString("type") && msg.optString("type") != "netlog" }
-            queuedForBg += msg
+            val type = msg.optString("type")
+            when (type) {
+                "menuInvoke", "archiveHtml" -> return // only meaningful while connected
+                "netlog" -> queuedForBg += msg
+                else -> {
+                    // Only the latest message of each type matters (rules, config, userscripts).
+                    queuedForBg.removeAll { it.optString("type") == type }
+                    queuedForBg += msg
+                }
+            }
         } else p.postMessage(msg)
     }
 
@@ -102,6 +120,15 @@ class Shield(private val runtime: GeckoRuntime, private val host: ShieldHost) {
 
     fun sendConfig(enabled: Boolean, disabledSites: Collection<String>) =
         toBackground(JSONObject().put("type", "config").put("enabled", enabled).put("disabledSites", JSONArray(disabledSites)))
+
+    /** Hands every enabled userscript to the extension, which registers them with the engine. */
+    fun sendUserScripts(scripts: JSONArray, enabled: Boolean) =
+        toBackground(JSONObject().put("type", "userscripts").put("scripts", scripts).put("enabled", enabled))
+
+    fun invokeMenu(tabId: String, cmdId: String) {
+        val ext = extTabToTab.entries.firstOrNull { it.value == tabId }?.key ?: return
+        toBackground(JSONObject().put("type", "menuInvoke").put("tabId", ext).put("cmdId", cmdId))
+    }
 
     fun setNetworkLog(tabId: String, on: Boolean) {
         val ext = extTabToTab.entries.firstOrNull { it.value == tabId }?.key ?: return
@@ -124,6 +151,26 @@ class Shield(private val runtime: GeckoRuntime, private val host: ShieldHost) {
                 blockedByTab.value = counts
                 perTab.forEach { (tab, list) -> host.onBlocked(tab, list) }
             }
+            "gm" -> {
+                val tab = extTabToTab[m.optInt("tabId", -1)] ?: return
+                val a = m.optJSONArray("args") ?: JSONArray()
+                host.onGmAction(tab, m.optString("action"), (0 until a.length()).map { a.optString(it) })
+            }
+            "console" -> {
+                val tab = extTabToTab[m.optInt("tabId", -1)] ?: return
+                appendConsole(tab, ConsoleLine(m.optString("level"), m.optString("text"), System.currentTimeMillis()))
+            }
+            "menu" -> {
+                val tab = extTabToTab[m.optInt("tabId", -1)] ?: return
+                val a = m.optJSONArray("items") ?: JSONArray()
+                val items = (0 until a.length()).map { a.getJSONObject(it) }.map { ScriptMenuItem(it.optString("id"), it.optString("caption"), it.optString("scriptId"), it.optString("script")) }
+                menusByTab.value = if (items.isEmpty()) menusByTab.value - tab else menusByTab.value + (tab to items)
+            }
+            "archiveGet" -> {
+                val reqId = m.optString("reqId")
+                host.archivedHtml(m.optString("id")) { r -> toBackground(r.put("type", "archiveHtml").put("reqId", reqId)) }
+            }
+            "scriptError" -> host.onScriptError(m.optString("scriptId"), m.optString("error"))
             "net" -> {
                 val items = m.optJSONArray("items") ?: return
                 for (i in 0 until items.length()) {
@@ -138,6 +185,7 @@ class Shield(private val runtime: GeckoRuntime, private val host: ShieldHost) {
 
     fun resetBlockedCount(tabId: String) {
         blockedByTab.value = blockedByTab.value - tabId
+        menusByTab.value = menusByTab.value - tabId
     }
 
     // ---------- pages ----------
@@ -165,7 +213,7 @@ class Shield(private val runtime: GeckoRuntime, private val host: ShieldHost) {
                 val a = m.optJSONArray("args") ?: JSONArray()
                 host.onGmAction(tabId, m.optString("action"), (0 until a.length()).map { a.optString(it) })
             }
-            "evalResult", "dom", "storage", "perf" -> pendingReplies.remove(m.optString("id"))?.complete(m)
+            "evalResult", "dom", "storage", "perf", "env", "pick", "article", "capture", "pageSize" -> pendingReplies.remove(m.optString("id"))?.complete(m)
         }
     }
 
@@ -181,12 +229,12 @@ class Shield(private val runtime: GeckoRuntime, private val host: ShieldHost) {
     }
 
     /** Ask the page something (eval, dom, storage, perf) and wait for its answer. */
-    suspend fun ask(session: GeckoSession, type: String, extra: JSONObject = JSONObject()): JSONObject? {
+    suspend fun ask(session: GeckoSession, type: String, extra: JSONObject = JSONObject(), timeoutMs: Long = 8000): JSONObject? {
         val id = UUID.randomUUID().toString()
         val d = CompletableDeferred<JSONObject>()
         pendingReplies[id] = d
         extra.put("type", type).put("id", id)
         if (!postToPage(session, extra)) { pendingReplies.remove(id); return null }
-        return withTimeoutOrNull(8000) { d.await() }.also { pendingReplies.remove(id) }
+        return withTimeoutOrNull(timeoutMs) { d.await() }.also { pendingReplies.remove(id) }
     }
 }

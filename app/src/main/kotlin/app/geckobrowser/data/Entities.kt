@@ -66,6 +66,10 @@ data class TabEntity(
     val deepStored: Boolean = false,
     val crashed: Boolean = false,
     val parentId: String? = null,
+    /** v2: archive favourite */
+    val favourite: Boolean = false,
+    /** v2: TabPriority ordinal (0 critical, 1 high, 2 normal, 3 low) */
+    val priority: Int = 2,
 )
 
 /** Engine session history (back/forward list) for a tab, kept separately because it can be large. */
@@ -98,6 +102,10 @@ data class SnapshotEntity(
     val contentHash: String?,
     val createdAt: Long,
     val protected: Boolean = false,
+    /** v2 */
+    val tags: String = "",
+    val favourite: Boolean = false,
+    val language: String? = null,
 )
 
 /** Files belonging to a snapshot (for future multi-file formats); one row per file. */
@@ -165,6 +173,12 @@ data class DownloadEntity(
     val dangerous: Boolean = false,
     val referrer: String? = null,
     val sourceTabId: String? = null,
+    /** v2: -1 unknown, 0 server can't resume, 1 server supports HTTP Range */
+    val rangeSupport: Int = -1,
+    val sha256: String? = null,
+    val retries: Int = 0,
+    /** v2: why a queued download is waiting ("wifi", "network") */
+    val waitingFor: String? = null,
 )
 
 @Entity(tableName = "domains")
@@ -216,6 +230,12 @@ data class UserScriptEntity(
     val updatedAt: Long,
     /** JSON list of previous {version, source} for rollback */
     val history: String = "[]",
+    /** v2: cached @require files [{url, path, sha256}] */
+    val requiresJson: String = "[]",
+    /** v2: cached @resource files {name: {url, path, mime, sha256}} */
+    val resourcesJson: String = "{}",
+    /** v2: comma-separated domains where the person turned this script off */
+    val blockedDomains: String = "",
 )
 
 @Entity(tableName = "vault_meta")
@@ -228,6 +248,12 @@ data class VaultMetaEntity(
     /** data key sealed with the biometric Keystore key; null when biometrics are off */
     val bioWrappedKey: String? = null,
     val createdAt: Long,
+    /** v2: data key sealed with the offline recovery key; null when no recovery key exists */
+    val recoverySalt: String? = null,
+    val recoveryWrappedKey: String? = null,
+    /** v2: brute-force protection */
+    val failedAttempts: Int = 0,
+    val lockedUntil: Long = 0,
 )
 
 @Entity(tableName = "vault_entries")

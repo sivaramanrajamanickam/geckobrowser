@@ -25,12 +25,23 @@ data class UserScriptMeta(
     val noFrames: Boolean = false,
     /** Gecko Browser extra: which page world to run in. "page" (default) or "isolated". */
     val world: String = "page",
+    /** Hosts GM_xmlhttpRequest may contact besides the page's own site ("*", "self", "localhost" or a domain). */
+    val connect: List<String> = emptyList(),
+    /** @require URLs: libraries downloaded once at install (after the user confirms) and run before the script. */
+    val requires: List<String> = emptyList(),
+    /** @resource name -> URL, downloaded at install, read with GM_getResourceText / GM_getResourceURL. */
+    val resources: Map<String, String> = emptyMap(),
 )
 
 object UserScripts {
     val SUPPORTED_GRANTS = setOf("none", "GM_addStyle", "GM_getValue", "GM_setValue", "GM_deleteValue", "GM_listValues",
         "GM_notification", "GM_openInTab", "GM_setClipboard", "GM_info", "GM.getValue", "GM.setValue", "GM.deleteValue",
-        "GM.listValues", "GM.addStyle", "GM.notification", "GM.openInTab", "GM.setClipboard", "GM.info", "GM_xmlhttpRequest", "GM.xmlHttpRequest")
+        "GM.listValues", "GM.addStyle", "GM.notification", "GM.openInTab", "GM.setClipboard", "GM.info", "GM_xmlhttpRequest", "GM.xmlHttpRequest",
+        "GM_download", "GM.download", "GM_getResourceText", "GM_getResourceURL", "GM.getResourceUrl", "GM_registerMenuCommand",
+        "GM.registerMenuCommand", "GM_unregisterMenuCommand", "GM.unregisterMenuCommand", "unsafeWindow", "window.close", "window.focus")
+
+    /** Never provided: exposing the browser's cookies to scripts is not worth the risk. */
+    val REFUSED_GRANTS = setOf("GM_cookie", "GM.cookie")
 
     class InvalidScript(msg: String) : Exception(msg)
 
@@ -66,11 +77,26 @@ object UserScripts {
             downloadUrl = map["downloadurl"]?.firstOrNull(),
             icon = (map["icon"] ?: map["iconurl"])?.firstOrNull(),
             noFrames = map.containsKey("noframes"),
+            connect = map["connect"].orEmpty().map { it.lowercase() },
+            requires = map["require"].orEmpty().filter { it.isNotBlank() },
+            resources = map["resource"].orEmpty().mapNotNull { r ->
+                val parts = r.split(Regex("\\s+"), limit = 2)
+                if (parts.size == 2) parts[0] to parts[1] else null
+            }.toMap(),
             world = map["inject-into"]?.firstOrNull()?.let { if (it == "content") "isolated" else "page" } ?: "page",
         )
     }
 
     fun unsupportedGrants(meta: UserScriptMeta): List<String> = meta.grants.filter { it !in SUPPORTED_GRANTS }
+
+    /** Splits "https://x/lib.js#sha256=abc" into the URL and the expected hash (also accepts sha256- / sha256: forms). */
+    fun integrity(url: String): Pair<String, String?> {
+        val i = url.indexOf('#')
+        if (i < 0) return url to null
+        val frag = url.substring(i + 1)
+        val m = Regex("""(?:^|[,;])sha256[=:-]([0-9a-fA-F]{64})""").find(frag)
+        return url.substring(0, i) to m?.groupValues?.get(1)?.lowercase()
+    }
 
     fun appliesTo(meta: UserScriptMeta, url: String): Boolean {
         if (meta.excludeMatches.any { matchPattern(it, url) }) return false
