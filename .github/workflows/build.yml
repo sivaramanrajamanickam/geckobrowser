@@ -40,12 +40,24 @@ jobs:
       - name: Build release APKs
         run: ./gradlew :app:assembleRelease --stacktrace --no-daemon
 
-      - name: Upload APKs
+      - name: Upload APK for most phones (arm64)
         uses: actions/upload-artifact@v4
         with:
-          name: geckobrowser-apk
-          path: app/build/outputs/apk/release/*.apk
+          name: geckobrowser-arm64-apk
+          path: app/build/outputs/apk/release/*arm64-v8a*.apk
+          compression-level: 0
           if-no-files-found: error
+
+      - name: Upload APK for older 32-bit phones
+        uses: actions/upload-artifact@v4
+        with:
+          name: geckobrowser-armeabi-v7a-apk
+          path: app/build/outputs/apk/release/*armeabi-v7a*.apk
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: APK checksums
+        run: sha256sum app/build/outputs/apk/release/*.apk
 
       - name: Upload test report
         if: always()
