@@ -88,6 +88,7 @@ dependencies {
     implementation(libs.datastore.preferences)
     implementation(libs.work.runtime)
     implementation(libs.biometric)
+    implementation(libs.fragment)
     implementation(libs.bouncycastle)
     implementation(libs.zxing.core)
     implementation(libs.zxing.embedded)
