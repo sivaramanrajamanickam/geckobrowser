@@ -2,7 +2,7 @@
   "format": "geckobrowser-market",
   "version": 1,
   "name": "Siva's add-ons",
-  "updated": "2026-12-13",
+  "updated": "2026-12-14",
   "items": [
     {
       "id": "dark-everywhere",
@@ -60,6 +60,31 @@
       ],
       "tags": [
         "reading"
+      ],
+      "changelog": "First version."
+    },
+    {
+      "id": "teachlink",
+      "type": "userscript",
+      "name": "TeachLink: Show on PC",
+      "version": "1.0.0",
+      "summary": "Send pages and videos to the classroom PC",
+      "description": "Show this page or YouTube video on the classroom PC, mirror your scrolling and typing there (Follow me), and run the class camera. Needs the TeachLink app.",
+      "author": "TeachLink",
+      "url": "scripts/teachlink.user.js",
+      "sha256": "0de95b2b02feedd5b1717ed3eaf713b95849c63150130ad12c3253a1df367e47",
+      "permissions": [
+        "GM_xmlhttpRequest",
+        "GM_registerMenuCommand",
+        "GM_getValue",
+        "GM_setValue"
+      ],
+      "matches": [
+        "*://*/*"
+      ],
+      "tags": [
+        "teaching",
+        "classroom"
       ],
       "changelog": "First version."
     }
